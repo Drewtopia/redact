@@ -2,9 +2,9 @@
 
 ## Open issues
 
-!`gh issue list --state open --label ready-for-agent --limit 100 --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`
+!`gh issue list --state open --label ready-for-agent --limit 100 --json number,title,body,labels,comments --jq '[.[] | select([.number] | inside([{{CLAIMED_ISSUES}}]) | not) | select((.comments | last | .body // "") | endswith("_Drafted by Claude Code, an AI agent._") | not) | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`
 
-The list above has already been filtered to issues ready for work and is the sole source of truth for what work exists. Do not run your own unfiltered query to find more issues — if the list is empty, there is nothing to do.
+The list above has already been filtered to issues ready for work. It leaves out issues that already have an agent branch waiting for review, and issues whose last comment is an agent's blocked note. It is the sole source of truth for what work exists. Do not run your own unfiltered query to find more issues — if the list is empty, there is nothing to do.
 
 ## Recent agent commits (last 10)
 
@@ -24,8 +24,6 @@ Work on issues in this order:
 4. **Refactors** — internal cleanups with no user-visible change
 
 Pick the highest-priority open issue that is not blocked by another open issue.
-
-Skip these issues, because a branch for each already waits for review: {{CLAIMED_ISSUES}}. If every issue in the list is skipped or blocked, there is nothing to do.
 
 ## Workflow
 
@@ -47,6 +45,6 @@ Skip these issues, because a branch for each already waits for review: {{CLAIMED
 
 # Done
 
-When all actionable issues are complete (or you are blocked on all remaining ones), or the open-issues block at the top of this prompt is empty, output the completion signal:
+When you have committed this iteration's issue, or every issue in the list is blocked, or the list is empty, output the completion signal:
 
 <promise>COMPLETE</promise>

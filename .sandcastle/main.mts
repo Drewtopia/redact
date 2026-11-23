@@ -12,9 +12,7 @@
 //
 // The outer loop repeats up to MAX_ITERATIONS times, processing one issue per
 // iteration and stopping early once the backlog is exhausted (an implement
-// phase that produces no commits). This is a middle-complexity option between
-// the simple-loop (no review gate) and the parallel-planner (concurrent
-// execution with a planning phase).
+// phase that produces no commits).
 //
 // Usage, from the repo root:
 //   npm --prefix .sandcastle run build-image   (once, and after rust-toolchain.toml changes)
@@ -38,15 +36,24 @@ const MAX_ITERATIONS = 10;
 const IMAGE_NAME = "sandcastle:redact";
 
 // Agents never close an issue, so an issue stays open while its branch waits for
-// review. Read the "Closes #N" lines on the agent branches not yet merged here, so
-// the implementer skips those issues, in this run and in later ones.
+// review. Read the "Closes #N" lines on the agent branches, local or pushed, not yet
+// merged here, so the issue list leaves those issues out, in this run and in later ones.
 const claimedIssues = () => {
   const log = execFileSync(
     "git",
-    ["log", "--branches=agent/sandcastle-*", "--not", "HEAD", "--format=%B"],
+    [
+      "log",
+      "--branches=agent/sandcastle-*",
+      "--remotes=origin/agent/sandcastle-*",
+      "--not",
+      "HEAD",
+      "--format=%B",
+    ],
     { encoding: "utf8" },
   );
-  const numbers = [...log.matchAll(/^Closes #(\d+)/gm)].map((m) => Number(m[1]));
+  const numbers = [...log.matchAll(/^(?:closes|fixes|resolves) #(\d+)/gim)].map((m) =>
+    Number(m[1]),
+  );
   return [...new Set(numbers)].sort((a, b) => a - b);
 };
 
@@ -87,7 +94,7 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
       agent: sandcastle.claudeCode("claude-opus-5-5"),
       promptFile: "./.sandcastle/implement-prompt.md",
       promptArgs: {
-        CLAIMED_ISSUES: claimedIssues().map((n) => `#${n}`).join(", ") || "none",
+        CLAIMED_ISSUES: claimedIssues().join(","),
       },
     });
 

@@ -41,7 +41,7 @@ Review the code changes on branch `{{BRANCH}}` and improve code clarity, consist
 
 5. **Apply project standards**: Follow the coding standards defined in @.sandcastle/CODING_STANDARDS.md
 
-6. **Preserve functionality**: Never change what the code does - only how it does it. All original features, outputs, and behaviors must remain intact.
+6. **Preserve functionality**: Change only how the code does things, not what it does, except to fix a bug you show first with a failing test. All original features, outputs, and behaviors must remain intact.
 
 # EXECUTION
 
