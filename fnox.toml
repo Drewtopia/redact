@@ -1,4 +1,5 @@
-# Tokens for the Sandcastle agents in .sandcastle/, read from 1Password through fnox.
+# The maintainer's tokens for the Sandcastle agents in .sandcastle/, read from 1Password through fnox.
+# Without fnox, set CLAUDE_CODE_OAUTH_TOKEN and GH_TOKEN any other way: main.mts only reads the environment.
 # Run the agents with: fnox exec -- npm --prefix .sandcastle run sandcastle
 # env = "exec" sets them only for `fnox exec`, so a shell that enters the repo never gets them.
 [secrets]
