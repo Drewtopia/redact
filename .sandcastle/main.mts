@@ -16,7 +16,8 @@
 //
 // Usage, from the repo root:
 //   npm --prefix .sandcastle run build-image   (once, and after rust-toolchain.toml changes)
-//   npm --prefix .sandcastle run sandcastle
+//   fnox exec -- npm --prefix .sandcastle run sandcastle
+// fnox sets the agent's tokens from fnox.toml at the repo root.
 // Sandcastle's Node deps live in .sandcastle/package.json so the Rust project stays Node-free.
 // The agent runs in the Docker image .sandcastle/Dockerfile builds, so nothing depends on the host's tools.
 
@@ -34,6 +35,18 @@ const MAX_ITERATIONS = 10;
 
 // Named here, not derived from the folder name, so every worktree of the repo uses one image.
 const IMAGE_NAME = "sandcastle:redact";
+
+// Sandcastle passes on only the variables .sandcastle/.env names, so hand the tokens
+// fnox set straight to the sandbox. Stop before any agent starts if one is missing.
+const TOKENS = Object.fromEntries(
+  ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"].map((name) => {
+    const value = process.env[name];
+    if (!value) {
+      throw new Error(`${name} is not set. Run: fnox exec -- npm --prefix .sandcastle run sandcastle`);
+    }
+    return [name, value];
+  }),
+);
 
 // Agents never close an issue, so an issue stays open while its branch waits for
 // review. Read the "Closes #N" lines on the agent branches, local or pushed, not yet
@@ -71,7 +84,7 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // This gives both agents a real, named branch that persists across phases.
   const sandbox = await sandcastle.createSandbox({
     branch,
-    sandbox: docker({ imageName: IMAGE_NAME }),
+    sandbox: docker({ imageName: IMAGE_NAME, env: TOKENS }),
   });
 
   try {
