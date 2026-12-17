@@ -2,9 +2,9 @@
 
 ## Open issues
 
-!`gh issue list --state open --label ready-for-agent --limit 100 --json number,title,body,labels,comments --jq '[.[] | select([.number] | inside([{{CLAIMED_ISSUES}}]) | not) | select((.comments | last | .body // "") | endswith("_Drafted by Claude Code, an AI agent._") | not) | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`
+!`gh issue list --state open --label ready-for-agent --limit 100 --json number,title,body,labels,comments --jq '[.[] | select([.number] | inside([{{CLAIMED_ISSUES}}]) | not) | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`
 
-The list above has already been filtered to issues ready for work. It leaves out issues that already have an agent branch waiting for review, and issues whose last comment is an agent's blocked note. It is the sole source of truth for what work exists. Do not run your own unfiltered query to find more issues — if the list is empty, there is nothing to do.
+The list above has already been filtered to issues ready for work. It leaves out issues that already have an agent branch waiting for review. It is the sole source of truth for what work exists. Do not run your own unfiltered query to find more issues — if the list is empty, there is nothing to do.
 
 ## Recent agent commits (last 10)
 
@@ -41,7 +41,7 @@ Pick the highest-priority open issue that is not blocked by another open issue.
 - Work on **one issue per iteration**. Do not attempt multiple issues in a single iteration.
 - Never close an issue, push, or open a PR. A person reviews the branch and opens the PR; merging it closes the issue.
 - Do not leave commented-out code or TODO comments in committed code.
-- If you are blocked (missing context, failing tests you cannot fix, external dependency), leave a comment on the issue ending with `_Drafted by Claude Code, an AI agent._` and move on.
+- If you are blocked (missing context, failing tests you cannot fix, external dependency), leave a comment on the issue saying what you need, then move it out of the queue with `gh issue edit <ID> --remove-label ready-for-agent --add-label needs-info`. Leave an issue that only waits on another open issue as it is.
 
 # Done
 
