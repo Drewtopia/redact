@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { register } from '../hooks/redact.ts'
-import { TAG } from '../hooks/vault.ts'
+import { TAG, restore } from '../hooks/vault.ts'
 // The everyday-output corpus. An import runs before this file's own tests
 // register, so the corpus runs first, before these tests remember any value.
 import './corpus.test.mjs'
@@ -551,3 +551,46 @@ test('a prompt typed in a session whose folder is gone is scanned by the real bi
   assert.ok(!r.text.includes(password), r.text)
   assert.equal(cwds.at(-1), dir)
 })
+
+// In the result read as JSON a line break is the two characters `\n`, so a
+// rule that hides to the end of a line runs on there. The lines after it show
+// what the binary shows of the raw text.
+const T = '[TAG]'
+const tagged = (text) => text.replace(/\[[A-Z][A-Z0-9-]*-[0-9a-f]{8}\]/g, T)
+for (const [name, text, shown] of [
+  ['PWD at the start of env', 'PWD=/Users/sam/dev/tool\nHOME=/Users/sam\nLANG=en\n', `PWD=${T}\nHOME=/Users/sam\nLANG=en\n`],
+  ['a password field in a TypeScript interface', 'interface Login {\n  user: string\n  password: string\n  remember: boolean\n}\n', `interface Login {\n  user: string\n  password: ${T}\n  remember: boolean\n}\n`],
+  ['Windows line endings', 'PWD=/Users/sam/dev/tool\r\nHOME=/Users/sam\r\n', `PWD=${T}\r\nHOME=/Users/sam\r\n`],
+  // Found only in the JSON view: its own line stays hidden, there and nowhere else.
+  ['a name only the JSON view takes for a secret', 'KEYBOARD=plain\nLAYOUT=plain\n', `KEYBOARD=${T}\nLAYOUT=plain\n`],
+  ['a value on the line below its name', 'password:\nnext: line\nlast: line\n', 'password:\nnext: line\nlast: line\n'],
+  ['docker inspect printed as text', `[\n  "DB_PASSWORD=${'made-up-' + 'pw-42'}",\n  "PATH=/usr/bin"\n]\n`, `[\n  "DB_PASSWORD=${T}",\n  "PATH=/usr/bin"\n]\n`],
+  ['a YAML block', 'password: |\n  first-line-x\n  second-line-x\nnext: line\n', `password: |\n${T}\nnext: line\n`],
+]) {
+  test(`later lines stay visible: ${name}`, async () => {
+    for (const [tool, result, read] of [
+      ['Read', { type: 'text', file: { filePath: 'synthetic.txt', content: text } }, (r) => r.file.content],
+      ['Bash', { stdout: text, stderr: '', interrupted: false }, (r) => r.stdout],
+    ]) {
+      const r = await hook(() => result).call({ tool, file_path: 'synthetic.txt', command: 'cat synthetic.txt' })
+      assert.equal(r.deny, undefined, r.deny)
+      assert.equal(tagged(read(r.result)), shown)
+      assert.equal(restore(read(r.result)), text)
+    }
+  })
+}
+
+const two = ['first-half', 'second-half']
+const pem = ['-----BEGIN PRIV' + 'ATE KEY-----', 'QUJD'.repeat(16), 'c2hvcnQ=', '-----END PRIV' + 'ATE KEY-----'].join('\n')
+for (const [name, result, secrets] of [
+  ['a PEM key in a file', { file: { content: `name: x\n${pem}\nafter: y\n` } }, pem.split('\n')],
+  ['a PEM key in a field', { tls: { privateKey: pem } }, pem.split('\n')],
+  ['a Docker Env entry', { Config: { Env: [`DB_PASSWORD=${two.join('\n')}`, 'PATH=/usr/bin'] } }, two],
+  ['a password field, quoted again in a log', { password: two.join('\n'), log: `got ${two.join('\n')} ok` }, two],
+]) {
+  test(`a secret of several lines stays hidden whole: ${name}`, async () => {
+    const r = await hook(() => result).call({ tool: 'Read', file_path: 'synthetic.json' })
+    assert.equal(r.deny, undefined, r.deny)
+    for (const s of secrets) assert.ok(!JSON.stringify(r).includes(s), JSON.stringify(r))
+  })
+}

@@ -1,4 +1,4 @@
-import { scrub, mint, valuesIn, type MaskOptions, type Scan } from './vault.ts'
+import { scrub, mint, valuesIn, TAG, type MaskOptions, type Scan } from './vault.ts'
 
 // Masking a tool's result: every string in it, keys included, plus its text
 // and context. A value found only by its field name, or only in the result
@@ -47,6 +47,53 @@ export function walk(value: unknown, fn: (s: string) => string, st: WalkState, d
   return out
 }
 
+// Hides `head` where `run` starts in `raw`, in `masked`, the same text with
+// some parts hidden already. By position: a head can be a plain word (`true`)
+// that must stay visible everywhere else.
+type Head = { run: string; head: string; label: string }
+function hideHeads(raw: string, masked: string, heads: Head[], tags: Set<string>): string {
+  const here = heads.filter((h) => raw.includes(h.run))
+  if (here.length === 0) return masked
+  // Where each part hidden already sits in `raw`.
+  const valueOf = new Map([...valuesIn(masked, { literals: true })].map(([v, t]) => [t, v]))
+  const parts: { start: number; end: number; tag?: string; label: string }[] = []
+  let pos = 0
+  let cur = 0
+  for (const m of masked.matchAll(TAG)) {
+    const value = valueOf.get(m[0])
+    const start = pos + m.index - cur
+    // Placeholder text the raw string itself holds.
+    if (value === undefined || !raw.startsWith(value, start)) continue
+    parts.push({ start, end: start + value.length, tag: m[0], label: m[0].slice(1, -10) })
+    pos = start + value.length
+    cur = m.index + m[0].length
+  }
+  if (raw.slice(pos) !== masked.slice(cur)) throw new Error('redact: a hidden value cannot be placed')
+  for (const { run, head, label } of here) {
+    for (let i = raw.indexOf(run); i >= 0; i = raw.indexOf(run, i + run.length)) {
+      let start = i
+      let end = i + head.length
+      // The string's own scan found the value here and ended it at its closing
+      // quote or comma, which the JSON view reads as part of it.
+      if (parts.some((p) => p.start === start && p.end <= end && /^["'`,;)}\]\s]*$/.test(raw.slice(p.end, end)))) continue
+      if (parts.some((p) => p.start <= start && p.end >= end)) continue
+      for (const p of parts.filter((p) => p.start < end && p.end > start)) {
+        start = Math.min(start, p.start)
+        end = Math.max(end, p.end)
+        parts.splice(parts.indexOf(p), 1)
+      }
+      parts.push({ start, end, label })
+    }
+  }
+  let out = ''
+  let at = 0
+  for (const p of parts.sort((a, b) => a.start - b.start)) {
+    out += raw.slice(at, p.start) + (p.tag ?? mint(p.label, raw.slice(p.start, p.end), tags))
+    at = p.end
+  }
+  return out + raw.slice(at)
+}
+
 // What a tool gave back. `text` is read only when `isError` is set.
 export type ToolOutput = { result?: unknown; text?: string; context?: string[]; isError?: boolean }
 
@@ -74,8 +121,13 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
   const named = fields(r.result).join('\n')
   // Keep JSON structure for contextual rules, including fields too long or
   // multiline for `fields`. Its escaped values are decoded before rewriting.
+  // The values of `NAME=value` list entries, as in Docker's `Env`.
+  const entries: string[] = []
   const structured = typeof r.result === 'object' && r.result !== null
-    ? JSON.stringify(r.result, (_key, value) => typeof value === 'bigint' ? String(value) : value)
+    ? JSON.stringify(r.result, function (this: unknown, _key, value) {
+        if (typeof value === 'string' && Array.isArray(this) && /^[\w.-]+=/.test(value)) entries.push(value.slice(value.indexOf('=') + 1))
+        return typeof value === 'bigint' ? String(value) : value
+      })
     : ''
   const texts = [named, structured, ...unique]
   const { masked, tags } = await scrub(scan, texts, mask)
@@ -86,6 +138,9 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
   // Values this scan found with their field name, longest first. A placeholder
   // already in the result (a subagent's answer) was not found here.
   const inContext = [...valuesIn(masked[0] ?? '')].filter(([, t]) => tags.has(t))
+  // A field's whole value is one secret, however many lines it has.
+  const isWhole = (v: string) => [...unique, ...entries].some((s) => s.trim() === v.trim())
+  const heads: Head[] = []
   for (const [raw, tag] of valuesIn(masked[1] ?? '')) {
     if (!tags.has(tag)) continue
     // A match that cuts through JSON syntax (ends mid-escape) cannot be mapped safely.
@@ -95,7 +150,17 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
     } catch {
       return { withhold: 'redact: a match in this result ran into its JSON syntax, so it could not be mapped back and the result was withheld. Narrow the call and retry.' }
     }
-    inContext.push([value, mint(tag.slice(1, -10), value, tags)])
+    const label = tag.slice(1, -10)
+    // A line break here is the two characters `\n`, so a rule that stops at
+    // the end of a line ran on. Only the line it started on stays hidden: each
+    // string's own scan, where a line break is one, decides the lines after it.
+    const head = /^[^\r\n]*/.exec(value)![0].trimEnd()
+    if (/[\r\n]/.test(value) && !isWhole(value) && unique.some((s) => s.includes(value))) {
+      // Nothing on that line, or only a YAML block's `|`, is no value.
+      if (head && !/^[|>][-+0-9]*$/.test(head)) heads.push({ run: value, head, label })
+      continue
+    }
+    inContext.push([value, mint(label, value, tags)])
   }
   inContext.sort(([a], [b]) => b.length - a.length)
   // Where a hidden value can be put back: the whole string, or inside it when
@@ -110,7 +175,8 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
   // unless a string's own scan already hid it there (a short project name inside a URL).
   const placed = ([v, tag]: [string, string]) => unique.some((s) => sitsIn(s, v) || (s.includes(v) && lookup.get(s)!.includes(tag)))
   if (!inContext.every(placed)) return { withhold: 'redact: a hidden value in this result could not be put back in place, so the result was withheld. Narrow the call and retry.' }
-  const fix = (s: string): string => {
+  const fix = (s: string): string => hideHeads(s, placeFound(s), heads, tags)
+  const placeFound = (s: string): string => {
     const masked = lookup.get(s) ?? s
     // A value found with its field name can hold one this string's own scan
     // hid (a token on one line of a password). Hiding the inner one first
