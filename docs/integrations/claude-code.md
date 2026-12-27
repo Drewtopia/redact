@@ -98,9 +98,16 @@ The mod does not put a value into a Bash or PowerShell command when the value ho
 
 When a tool prints a value the mod handed it, that value comes back hidden, even where no rule would find it. So does any run of 6 or more of its characters that mixes kinds of character (lower case, capitals, digits, symbols), for the rest of the session, so `cut -c1-12` or `${v:0:8}` cannot show part of it. A run of one kind, such as `password`, stays visible, so a human password does not hide that word everywhere. A value the command encodes or decodes (`base64`, `xxd`, a JWT's payload) can still come back readable.
 
+### After you resume a session
+
+The mod keeps real values in memory only, never on disk. After `claude --resume`, or after the mod reloads, the placeholders already in the conversation have no value behind them. A tool call that holds one is refused before it runs, so Write cannot save `[SECRET-a1b2c3d4]` over your real token. The refusal tells Claude to read the source again, and the new placeholder works as usual.
+
+Text that only looks like a placeholder, such as an example in a doc, still works. If the earlier conversation showed that same text, the mod cannot tell which it was, so the first call that uses it is refused too. Once Claude reads the file again, it can edit it.
+
 ## What it misses
 
 - **PDFs and images.** The mod cannot read a PDF's text, so a PDF goes to Claude unscanned, whether it is `@`-mentioned or opened with Read. Images also go unscanned, because they reach Claude as pictures.
+- **A resumed subagent's old placeholders.** After a resume, the mod reads the main conversation only. If Claude continues a subagent from before the resume, a placeholder that only the subagent saw is not refused, and can be written to a file as text.
 - **An `allow` added mid-session.** The mod keeps hiding a value it hid earlier in the session, wherever it turns up. Start a new session for the `allow` to take effect.
 
 ## When redact cannot run

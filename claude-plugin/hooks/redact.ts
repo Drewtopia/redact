@@ -1,5 +1,5 @@
 import type { Register, PromptContextBlock } from 'claude-code'
-import { binaryScan, scrub, restore, valuesIn, isLiteral, ScanFailed, type MaskOptions, type Scan } from './vault.ts'
+import { binaryScan, scrub, restore, valuesIn, lostIn, noteEarlier, isLiteral, ScanFailed, type MaskOptions, type Scan } from './vault.ts'
 import { maskResult, walk } from './result.ts'
 
 // redact for Claude Code: every text that enters the conversation goes
@@ -139,17 +139,36 @@ function checkHosts(command: string, allowed: string[]): HostCheck {
   return { unlisted: [...hosts].filter((h) => !ok(h)), noHost: tool && hosts.size === 0 }
 }
 
-// A placeholder this session made stands for its value only here. Sent on as
-// text, in a commit, a PR body or another app's tool, it is saved where no
-// session can read it back, so the call is refused instead. The labels of
-// the ones found, never the placeholders, go in the refusal.
-function sessionLabels(input: unknown): string[] {
+// The labels of the placeholders `find` picks out of a call. They go in a
+// refusal, never the placeholders themselves.
+function labelsIn(input: unknown, find: (s: string) => Iterable<string>): string[] {
   const labels = new Set<string>()
   walk(input, (s) => {
-    for (const tag of valuesIn(s).values()) labels.add(tag.slice(1, -10))
+    for (const tag of find(s)) labels.add(tag.slice(1, -10))
     return s
   }, { incomplete: false })
   return [...labels]
+}
+
+// A placeholder this session made stands for its value only here. Sent on as
+// text, in a commit, a PR body or another app's tool, it is saved where no
+// session can read it back, so the call is refused instead.
+const sessionLabels = (input: unknown): string[] => labelsIn(input, (s) => valuesIn(s).values())
+
+// Notes the placeholders of a conversation this process did not start. The
+// rows hold tool results, the API form what the engine injected; each has
+// placeholders the other lacks.
+let earlierRead: string | undefined
+async function readEarlier($: any): Promise<void> {
+  earlierRead = await $.session.id().catch(() => undefined)
+  try {
+    for (const rows of [await $.session.messages(), await $.session.messages({ as: 'api' })]) {
+      if (!Array.isArray(rows)) throw new Error('no messages')
+      noteEarlier(JSON.stringify(rows))
+    }
+  } catch {
+    try { $.ui.toast('redact: could not read the conversation so far. An earlier placeholder in it may be written to a file as text, so have Claude read its source again first.') } catch {}
+  }
 }
 
 const MEDIA_FILE =/\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|pdf)$/i
@@ -232,8 +251,19 @@ export const register: Register = (on, options) => {
     .map((s) => s.trim().toLowerCase().replace(/^\*?\./, ''))
     .filter(Boolean)
 
+  // 0. A resumed conversation, or this mod reloaded inside one: the values
+  //    behind its placeholders are gone, so a tool call holding one is refused.
+  on('session.start', async ($, e, next) => {
+    await readEarlier($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   // 1. What the person types, and context a hook above attached to it.
   on('prompt.submit', async ($, e, next) => {
+    // `/resume` swapped the conversation inside this process. The session.load
+    // event would say so sooner, but a Claude Code without it refuses the mod.
+    const id = await $.session.id().catch(() => undefined)
+    if (id !== undefined && id !== earlierRead) await readEarlier($)
     const context = e.context ?? []
     // Here, not in the hook's .catch: what reaches that is a message, not the error.
     const scanned = await run($, next, binary, [e.text, ...context]).catch((err: unknown) => ({
@@ -250,6 +280,10 @@ export const register: Register = (on, options) => {
   // 2. Every tool call. In: a placeholder becomes its real value, only for a
   //    tool that runs on this machine. Out: result, text and context.
   on('tool.call', async ($, e, next) => {
+    const lost = labelsIn({ ...e }, lostIn)
+    if (lost.length > 0) {
+      return { deny: `redact: this call holds a placeholder (${lost.join(', ')}) from before this session was resumed. The value behind it is no longer known, so the call was not run: it would have put placeholder text where the value belongs. Read the file or run the command that showed it again, and use what that result shows. If the person typed the value, ask for it again.` }
+    }
     const command = e.tool in SHELL_ACTIVE ? (e as { command?: unknown }).command : undefined
     const isPublish = typeof command === 'string' && publishes(command)
     const isLocal = getsRealValues(e.tool) && !isPublish
