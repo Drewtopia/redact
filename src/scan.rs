@@ -948,6 +948,82 @@ mod tests {
     }
 
     #[test]
+    fn code_that_names_a_secret_stays_visible() {
+        for line in [
+            "const password = getPassword();",
+            "const token = await getToken();",
+            "const token = await client.auth.getToken(user);",
+            "let api_key = std::env::var(KEY)?;",
+            "def login(username: str, password: str) -> Token:",
+            "def login(password: str = None):",
+            "interface A { password: string; }",
+            "  password: string",
+            "  password?: string | null;",
+            "  password: String,",
+            "  pub token: Option<String>,",
+            "  api_key: &str,",
+            "  PASSWORD: ${{ secrets.DEMO_PASSWORD }}",
+            "  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+            "export API_KEY=\"${API_KEY:?missing}\"",
+            "const apiKey = process.env.API_KEY;",
+            "api_key = settings.API_KEY",
+            "password = os.environ[\"DB_PASSWORD\"]",
+            "password = os.environ.get(\"DB_PASSWORD\")",
+            "password: this.password,",
+            "token = request.headers.get(name)",
+            "password = var.db_password",
+            "PWD=/tmp/widgetkit",
+            "OLDPWD=/tmp/widgetkit-prev",
+            "TOKENIZER_MODE=sentencepiece",
+            "MAX_OUTPUT_TOKENS=100000",
+        ] {
+            keeps(line);
+        }
+    }
+
+    #[test]
+    fn a_secret_that_looks_a_little_like_code_is_hidden() {
+        const V: &str = "Zq8vFakeSecret42";
+        for line in [
+            format!("password=Zq8v(Fake){V}"),
+            format!("PASSWORD=${{DB_PASS:-{V}}}"),
+            format!("token: getToken {V}"),
+            format!("password: string {V}"),
+            format!("password: string) {V}"),
+            format!("api_key = getKey({V}"),
+            format!("password: ${{{{ {V} }}}}"),
+            format!("PASSWORD: ${{{{ '{V}' }}}}"),
+            format!("PWD={V}"),
+            format!("DB_PWD=/{V}"),
+            format!("pwd=/{V}"),
+            format!("UID=sa;PWD=/{V};"),
+            format!("Server=db;PWD=/{V}"),
+            format!("PWD=/{V};Encrypt=true"),
+            format!("TOKENIZER_API_KEY={V}"),
+            format!("MAX_TOKENS_SECRET={V}"),
+            format!("MAX_TOKENS={V}"),
+        ] {
+            let out = azure(&line);
+            assert!(!out.contains(V), "still shows: {out}");
+        }
+        for (line, value) in [
+            ("password = correct.horse.battery", "horse"),
+            ("password: hunter2hunter", "hunter"),
+            ("password: stringent7", "stringent"),
+            ("password: letmein(1)", "letmein"),
+            ("password: letmein()", "letmein"),
+            ("password: opensesame(please)", "opensesame"),
+            ("DB_PASSWORD=getMeIn()", "getMeIn"),
+            ("DB_PASSWORD=config.sesame", "sesame"),
+            ("SMTP_PASS=self.sesame", "sesame"),
+            ("password: \"getMeIn()\"", "getMeIn"),
+            ("\"password\": \"config.sesame\"", "sesame"),
+        ] {
+            assert!(!azure(line).contains(value), "still shows: {line}");
+        }
+    }
+
+    #[test]
     fn a_github_user_record() {
         let text = r#"{"login": "quillfeatherq", "id": 1, "html_url": "https://github.com/quillfeatherq", "repos_url": "https://api.github.com/users/quillfeatherq/repos", "name": "Jordan Quillfeather", "company": "Fabrikamq", "location": "Leeds", "email": "jq@fabrikamq.example", "public_repos": 12}"#;
         let out = azure(text);

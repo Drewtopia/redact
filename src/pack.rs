@@ -5,6 +5,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Packs compiled into the binary, so `redact` works with no config at all.
 const BUILTIN: &[(&str, &str)] = &[
@@ -1388,9 +1389,10 @@ fn compile(text: &str, source: &str) -> Result<Pack, String> {
             Some("luhn") => Some(Check::Luhn),
             Some("iban") => Some(Check::Iban),
             Some("not-a-name") => Some(Check::NotAName),
+            Some("not-code") => Some(Check::NotCode),
             Some(other) => {
                 return Err(format!(
-                    "{source}: rule {} check \"{other}\": use \"luhn\", \"iban\" or \"not-a-name\"",
+                    "{source}: rule {} check \"{other}\": use \"luhn\", \"iban\", \"not-a-name\" or \"not-code\"",
                     r.id
                 ));
             }
@@ -1990,6 +1992,8 @@ pub enum Check {
     /// Random tokens: not a camelCase name, whose words of 3+ letters
     /// (`Ephemeral`, `cache`) cover 70% or more of it.
     NotAName,
+    /// Not an expression that fetches or describes a value: a call, a type, `${{ … }}`.
+    NotCode,
 }
 
 impl Check {
@@ -2033,6 +2037,7 @@ impl Check {
                 }
                 rem == 1
             }
+            Check::NotCode => !is_code(value),
             Check::NotAName => {
                 // Split at case and digit boundaries: `HTTPServer` is `HTTP`, `Server`.
                 let b = value.as_bytes();
@@ -2068,4 +2073,34 @@ impl Check {
             }
         }
     }
+}
+
+/// Whether `v`, what a rule took to be a secret's value, is source code instead.
+/// Strict on purpose: the whole value must read as one of these, and a called
+/// name holds no digit, so `Zq8v(Fake)42` is still a password. A value may stop
+/// short (`os.environ.get(`), since a rule ends it at a quote, comma or brace.
+fn is_code(v: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        const TYPE: &str = r"(?:string|str|String|SecretStr|SecretString|bytes|Bytes|Buffer|Uint8Array|number|boolean|unknown|undefined|null|None|(?:Option|Optional|Vec|Box|Promise|Secret)[<\[][&\w<>\[\]]*)";
+        Regex::new(&format!(
+            r"(?x)^(?:
+              # ${{{{ secrets.NAME }}}} in a GitHub Actions file, and ${{NAME:?message}} in a shell
+                \$\{{\{{\s*[a-z]+(?:\.[A-Za-z_][\w-]*)+\s*(?:\}}\}})?
+              | \$\{{[A-Za-z_]\w*:?\?[^}}]*\}}?
+              # getPassword(), await client.getToken(user), std::env::var(KEY)?
+              # A lone lower-case word before the bracket can be a password: `letmein()`.
+              | [&*]?(?:(?:await|new)\s+[A-Za-z_]+|[A-Za-z]+(?:[A-Z]|_)[A-Za-z_]*|[A-Za-z_]+(?:\.|::|->|\?\.)[A-Za-z_]+)
+                (?:(?:\.|::|->|\?\.)[A-Za-z_]+)*!?
+                \((?:[A-Za-z_][A-Za-z_.]*)?(?:$|\)(?:\?|\.[A-Za-z_]+\(\))*[;)]*$)
+              # process.env.NAME, this.password, os.environ[
+              | (?:process\.env|import\.meta\.env|os\.environ|env|config|settings|self|this|secrets|var|local|props|args|options|opts|request|req|ctx)
+                (?:(?:\.|\?\.|->)[A-Za-z_]+)*(?:\.[A-Za-z_]+|\[)[;,)]*
+              # string, str | None, &str, String = None), str) -> Token:
+              | &?{TYPE}(?:\s*[|=]\s*{TYPE})*(?:\)(?:\s*->\s*[A-Za-z_\[\].]+)?:?)?[;,]*
+            )$"
+        ))
+        .unwrap()
+    })
+    .is_match(v.trim())
 }

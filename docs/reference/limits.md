@@ -40,6 +40,8 @@ Each integration has limits of its own. See [Claude Code](../integrations/claude
 - Bare GUIDs, such as request IDs. redact hides a GUID only beside a name that says what it is, such as `tenantId`.
 - Public values a pack knows, such as the app IDs and hosts Microsoft documents for Azure.
 - Settings in `.env` files: numbers, `true`, `localhost`, and `development`.
+- Source code beside a name that says secret: a call such as `getPassword()`, a type such as `password: string`, a lookup such as `process.env.API_KEY`, and `${{ secrets.NAME }}` in a workflow. In quotes, and on a `NAME=value` line, only the `${{ … }}` form shows. A password written without quotes exactly like one of these, such as `password: letMeIn()`, shows too.
+- The folder in `PWD=` and `OLDPWD=`, and token limits and tokenizer settings such as `MAX_TOKENS=100000`.
 - Service addresses such as `git@github.com`.
 - An AI agent's own attribution: the address of an AI tool on [commit-check](https://github.com/commit-check/commit-check)'s list of known AI tool signatures, and the name before one of them in a `Co-authored-by:` or `Author:` line, as well as an AI tool's GitHub App name, such as `cursor[bot]`. GitHub's own `noreply@` address shows too, but the name before it only when that name is `GitHub`: anyone can set that address. A bare name never counts, since Devin or Jules can be a person. A person's GitHub noreply address, `<id>+<login>@users.noreply.github.com`, holds their login, so it and their name stay hidden, and so does another bot's name.
 - Email addresses at `example.com`, `example.org`, and `example.net`, which RFC 2606 keeps for documentation.

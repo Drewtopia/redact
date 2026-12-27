@@ -144,7 +144,7 @@ label = "CUSTOMER-ID"
 | `keywords` | On a rule: run it only when one of these appears |
 | `allow` | On a pack: values never to hide |
 | `default` | On a pack: `false` starts it switched off |
-| `check` | On a rule: `"luhn"` or `"iban"`, hide a value only when it passes that checksum |
+| `check` | On a rule: hide a value only when it passes a check: `"luhn"`, `"iban"`, `"not-a-name"` or `"not-code"` |
 
 Regexes use the Rust [`regex`](https://docs.rs/regex) syntax, which runs in linear time and has no lookaround.
 

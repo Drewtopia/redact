@@ -229,8 +229,8 @@ const KNOWN_GAPS = {
   // No rule fires here: the seeded git log taught the mod the author's name,
   // and the mod hides a remembered name wherever it turns up (#115, cause 3).
   'gh pr view --json': ['PERSON'],
-  // credentials:named-secret reads the `PWD` in `PWD=` as a password name (#115, comment).
-  env: ['SECRET'],
+  // gcp:project-path hides the folder under ~/projects in PWD= (#109).
+  env: ['PROJECT'],
   // gcp:project-path hides the folder under ~/projects (#109).
   'mise ls': ['PROJECT', 'PROJECT', 'PROJECT'],
   // The azure work-name rules hide the org, project and repo in the URL.

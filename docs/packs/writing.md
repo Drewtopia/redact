@@ -69,7 +69,7 @@ A dotted id works anywhere a pack is named. `disable = ["acme.billing:customer-i
 | `remember` | Also hide the value everywhere else in the text: `"distinctive"` or `"any"`. See [Remember](#remember) |
 | `keywords` | The rule runs only when one of these appears, with the same case and whitespace handling as pack keywords |
 | `context` | Clue words. Hide a found value only when one of these is near it. See [Clue words](#clue-words) |
-| `check` | Hide a found value only when it passes a check: `"luhn"` for card numbers, `"iban"` for the IBAN mod-97 check, or `"not-a-name"` for a token that is not a camelCase name (words of 3+ letters cover under 70% of it). Long runs of digits that are not cards stay visible |
+| `check` | Hide a found value only when it passes a check: `"luhn"` for card numbers, `"iban"` for the IBAN mod-97 check, `"not-a-name"` for a token that is not a camelCase name (words of 3+ letters cover under 70% of it), or `"not-code"` for a value that is not source code: a call (`getPassword()`), a type (`string`), a lookup (`process.env.API_KEY`) or a reference (`${{ secrets.NAME }}`). Long runs of digits that are not cards stay visible |
 | `entropy` | Hide a found value only when its Shannon entropy is above this many bits per character, as in gitleaks: `entropy = 3.5`. Equal is not enough. Random keys score near 4 or more, and words and repeated text score lower |
 | `tests` | Sample inputs and what the rule hides in each. See [Rule tests](#rule-tests) |
 | `matrix` | `false` for a rule that finds values only beside a name, so none of its tests is the bare value. Defaults to `true`. See [Rule tests](#rule-tests) |
