@@ -200,9 +200,11 @@ impl View {
 fn without_colours(text: &str) -> Option<View> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(concat!(
-            r"(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e)\[[0-?]*[ -/]*[@-~]",
-            r"|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)",
+        const ESC: &str = r"(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e)";
+        const BELL: &str = r"(?:\x07|\\u0007|\\x07|\\007|\\a)";
+        // Colours; links and titles; character sets, which `tput sgr0` resets.
+        Regex::new(&format!(
+            r"{ESC}(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*?(?:{BELL}|{ESC}\\{{1,2}})|[ -/]+[0-~])"
         ))
         .unwrap()
     });
@@ -216,12 +218,14 @@ fn without_line_prefixes(text: &str) -> Option<View> {
     static HUNK: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?m)^(?:",
-            r"[ +-]?[+-]",                   // git diff, and a merge's two columns
-            r"|[ ]*[0-9]+[\t→]",             // cat -n
-            r"|(?:[^\s:=]+[:-])?[0-9]+[:-]", // grep -n, and its context lines
-            r"|[^\s:=]*[./][^\s:=]*:",       // grep over several files
-            r")",
+            r"(?m)^(?:(",
+            r"[ +-]?[+-]",       // git diff, and a merge's two columns
+            r"|[ ]*[0-9]+[\t→]", // cat -n
+            // grep -n, its context lines, a revision (git grep) and a column.
+            r"|(?:(?:[^\n:=]+:)?[^\n:=]+[:-])?[0-9]+[:-](?:[0-9]+[:-])?",
+            r"|[^\s:=]*[./][^\s:=]*:", // grep over several files
+            // Any other file name, when an assignment follows it.
+            r")|([^\n:=]+:)(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=)",
         ))
         .unwrap()
     });
@@ -230,7 +234,11 @@ fn without_line_prefixes(text: &str) -> Option<View> {
     // An unchanged line in a diff starts with one space. Elsewhere that space
     // is the text's own.
     let diff = hunk.is_match(text);
-    let mut cut: Vec<(usize, usize)> = re.find_iter(text).map(|m| (m.start(), m.end())).collect();
+    let mut cut: Vec<(usize, usize)> = re
+        .captures_iter(text)
+        .filter_map(|c| c.get(1).or(c.get(2)))
+        .map(|m| (m.start(), m.end()))
+        .collect();
     if diff {
         cut.extend(
             std::iter::once(0)
@@ -790,6 +798,11 @@ mod tests {
             format!("\x1b[38;5;208m{TOKEN}\x1b[m tail"),
             format!(r#"{{"log":"\u001b[33m{TOKEN}\u001b[0m"}}"#),
             format!("\x1b]8;;https://x.test\x07{TOKEN}\x1b]8;;\x07"),
+            format!("\x1b]8;;https://x.test\x1b\\{TOKEN}\x1b]8;;\x1b\\"),
+            format!(r"\u001b]8;;https://x.test\u0007{TOKEN}\u001b]8;;\u0007"),
+            // What `tput sgr0` prints.
+            format!("\x1b(B\x1b[m{TOKEN}\x1b(B\x1b[m"),
+            format!(r"\u001b(B{TOKEN}"),
         ] {
             hides(&text, TOKEN, "SECRET");
         }
@@ -806,6 +819,11 @@ mod tests {
                 "3-",
                 "     3\t",
                 "3→",
+                "Makefile:3:",
+                "my app/.env:3:",
+                "HEAD~1:my app/.env:3:",
+                ".env:3:1:",
+                "3:1:",
                 "\x1b[32m+\x1b[m\x1b[32m",
                 "\x1b[35m.env\x1b[m\x1b[36m:\x1b[m",
             ] {
@@ -813,6 +831,12 @@ mod tests {
                 assert!(!out.contains(PASS), "{prefix}{line} still shows: {out}");
                 assert!(out.starts_with(&format!("{prefix}{line}[")), "{out}");
                 assert!(out.ends_with("\nafter\n"), "hid a later line: {out}");
+            }
+            if line.ends_with('=') {
+                let out = azure(&format!(
+                    "Makefile:{line}{PASS}\nmy app:export {line}{PASS}"
+                ));
+                assert!(!out.contains(PASS), "{line} after a bare name: {out}");
             }
             let diff = format!("@@ -1,2 +1,2 @@\n {line}{PASS}\n+MODE=new\n");
             assert!(!azure(&diff).contains(PASS), "diff context: {diff}");
