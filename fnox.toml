@@ -1,0 +1,9 @@
+# The maintainer's tokens for the Sandcastle agents in .sandcastle/, read from 1Password through fnox.
+# Without fnox, set CLAUDE_CODE_OAUTH_TOKEN and GH_TOKEN any other way: main.mts only reads the environment.
+# Run the agents with: fnox exec -- npm --prefix .sandcastle run sandcastle
+# env = "exec" sets them only for `fnox exec`, so a shell that enters the repo never gets them.
+[secrets]
+# Lets the agent use a Claude subscription instead of an API key. Make one with `claude setup-token`.
+CLAUDE_CODE_OAUTH_TOKEN = { provider = "op", value = "Claude Code OAuth Token - redact/credential", env = "exec" }
+# Fine-grained GitHub token for this repo: Issues (read and write) and Metadata (read).
+GH_TOKEN = { provider = "op", value = "GitHub PAT - redact/credential", env = "exec" }
