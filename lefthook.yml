@@ -10,9 +10,12 @@ pre-commit:
     fmt:
       glob: "*.rs"
       run: cargo fmt --check
-    # Staged lines only: the tree's existing fake values would fail a full scan.
+    # Staged lines only: the tree's existing fake values would fail a full scan. bash, because
+    # lefthook runs sh, and dash has no pipefail: without it a failed git diff scans as clean.
     secrets:
-      run: betterleaks git --staged --no-banner --redact -c .betterleaks.toml .
+      run: |
+        bash -o pipefail -c 'git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ |
+          betterleaks stdin --git-diff --no-banner --redact -c .betterleaks.toml'
 
 commit-msg:
   commands:
@@ -35,6 +38,7 @@ pre-push:
           for c in $(git rev-list "origin/main..$sha"); do
             commit-check -m --no-banner --rev "$c" || exit 1
           done
-          betterleaks git --no-banner --redact -c .betterleaks.toml --log-opts="origin/main..$sha" . || exit 1
+          bash -o pipefail -c 'git log -p "origin/main..$1" --format=medium --no-abbrev-commit --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ |
+            betterleaks stdin --git-diff --no-banner --redact -c .betterleaks.toml' _ "$sha" || exit 1
         done
       skip: [merge, rebase]
