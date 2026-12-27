@@ -215,8 +215,9 @@ export type ScanOptions = {
   timeoutMs: number
   // Called once with the reason when the binary cannot run, so the person
   // learns why everything is being withheld.
-  // `notFound` when the binary itself could not be found.
-  onBroken?: (why: string, notFound: boolean) => void
+  // `notFound` when the binary itself could not be found, `tooMuch` when it
+  // runs but this one scan was too big for it (see ScanFailed).
+  onBroken?: (why: string, notFound: boolean, tooMuch: boolean) => void
   // Called with the full path when the bare name failed and locate found it.
   onLocated?: (path: string) => void
 }
@@ -294,7 +295,7 @@ export function binaryScan($: any, o: ScanOptions): Scan {
     if (pieces.length === 0) return []
     const joined = pieces.join(SEP)
     const fail = (why: string, kind: { notFound?: boolean; tooMuch?: boolean } = {}) => {
-      o.onBroken?.(why, kind.notFound ?? false)
+      o.onBroken?.(why, kind.notFound ?? false, kind.tooMuch ?? false)
       return new ScanFailed(why, kind)
     }
     // An env var, not --command: a build too old to know it still runs.

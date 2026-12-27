@@ -498,7 +498,10 @@ test('a session starts with a self-test, and the status says redact is on', asyn
   expect(shown).toEqual(['on'])
 })
 
-test('a binary that cannot run shows FAILING and the reason from the start, and on again once it works', async ($, on) => {
+const UNTESTED = 'on, but not yet confirmed to hide a test password'
+const NOT_HIDDEN = 'on, but it did not hide a test password (is the credentials pack off?)'
+
+test('a binary that cannot run shows FAILING and the reason from the start, and on again once it works and passes the self-test', async ($, on) => {
   const shown = statuses(on)
   let broken = true
   fakeRedact(on, 'SECRET', () => (broken ? 'failed to start: EACCES' : undefined))
@@ -506,20 +509,58 @@ test('a binary that cannot run shows FAILING and the reason from the start, and 
   on('fs.exists', (_$: unknown, e: any) => ({ value: e.path === '/work' }))
   mock.env(on, { HOME: '/home/t' })
   on('tool.call', () => ({ result: 'ok' }))
+  on('prompt.submit', (_$: unknown, e: any) => ({ text: e.text }))
   await startSession($)
   expect(shown).toHaveLength(1)
   expect(shown[0]).toMatch(/^FAILING: .*EACCES/)
   broken = false
   await call($, { tool: 'Bash', command: 'ls' })
   await call($, { tool: 'Bash', command: 'ls' })
-  expect(shown.slice(1)).toEqual(['on'])
+  // A scan that works does not show that passwords are hidden.
+  expect(shown.slice(1)).toEqual([UNTESTED])
+  await submit($, 'go on')
+  await submit($, 'go on')
+  expect(shown.slice(1)).toEqual([UNTESTED, 'on'])
+})
+
+test('a self-test that timed out is not FAILING, and never becomes plain on while passwords stay visible', async ($, on) => {
+  const shown = statuses(on)
+  let slow = true
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', () => (slow ? { deny: 'aborted: still running after 1000ms' } : { value: { exitCode: 0, stdout: '[]', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('tool.call', () => ({ result: 'ok' }))
+  on('prompt.submit', (_$: unknown, e: any) => ({ text: e.text }))
+  await startSession($)
+  expect(shown).toEqual([UNTESTED])
+  slow = false
+  await call($, { tool: 'Bash', command: 'ls' })
+  expect(shown).toEqual([UNTESTED])
+  await submit($, 'go on')
+  expect(shown).toEqual([UNTESTED, NOT_HIDDEN])
+})
+
+test('one scan that times out or prints too much leaves the status as it was', async ($, on) => {
+  const shown = statuses(on)
+  let answer: 'works' | 'slow' | 'truncated' = 'works'
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', (_$: unknown, e: any) => {
+    if (answer === 'slow') return { deny: 'aborted: still running after 1000ms' }
+    const spans = [{ start: 'password: '.length, end: (e.init?.stdin ?? '').length, label: 'SECRET' }]
+    return { value: { exitCode: 0, stdout: JSON.stringify(spans), stderr: '', isStdoutTruncated: answer === 'truncated', isStderrTruncated: false } }
+  })
+  on('tool.call', () => ({ result: 'ok' }))
+  await startSession($)
+  for (answer of ['slow', 'truncated'] as const) {
+    expect((await call($, { tool: 'Bash', command: 'ls' })).deny).toContain('Narrow')
+  }
+  expect(shown).toEqual(['on'])
 })
 
 test('a binary that runs but does not hide the test password is not called plainly on', async ($, on) => {
   const shown = statuses(on)
   exits(on, { exitCode: 0, stdout: '[]' })
   await startSession($)
-  expect(shown).toEqual(['on, but it did not hide a test password (is the credentials pack off?)'])
+  expect(shown).toEqual([NOT_HIDDEN])
 })
 
 test('a failing binary gives no advice to narrow the output', async ($, on) => {

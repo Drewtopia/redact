@@ -195,8 +195,10 @@ async function checkVersion($: any, binary: string): Promise<void> {
 // The status line. A mod that is off shows none, so one that is on always
 // says so, and a failing one says why. Claude Code puts `redact:` in front.
 const ON = 'on'
-// What it says while scans work: the self-test can qualify it.
-let working = ON
+const UNTESTED = `${ON}, but not yet confirmed to hide a test password`
+// What it says while scans work. Only a self-test that finished may say plain
+// `on`: a scan that works does not show that passwords are hidden.
+let working = UNTESTED
 let shown: string | undefined
 function showStatus($: any, text: string): void {
   if (text === shown) return
@@ -205,7 +207,8 @@ function showStatus($: any, text: string): void {
 }
 
 // One small scan at session start, so a binary that cannot run shows before
-// the first prompt. The password is made up, and never enters the vault.
+// the first prompt. One that did not finish runs again with a later prompt.
+// The password is made up, and never enters the vault.
 const SELF_TEST = `password: ${'self-test-' + 'Zq8v42'}`
 async function selfTest($: any, next: Budget, binary: string): Promise<void> {
   // A slow binary must not hold the session up.
@@ -215,7 +218,8 @@ async function selfTest($: any, next: Budget, binary: string): Promise<void> {
     working = found?.length ? ON : `${ON}, but it did not hide a test password (is the credentials pack off?)`
     showStatus($, working)
   } catch (err) {
-    showStatus($, `FAILING: ${(err as Error).message}`)
+    // Out of time says nothing about whether the binary works.
+    showStatus($, err instanceof ScanFailed && !err.tooMuch ? `FAILING: ${err.message}` : working)
   }
 }
 
@@ -236,8 +240,9 @@ function scanner($: any, next: Budget, binary: string, command?: string): Scan {
       onLocated: (path) => {
         located = path
       },
-      onBroken: (why, notFound) => {
-        showStatus($, `FAILING: ${why}`)
+      onBroken: (why, notFound, tooMuch) => {
+        // One scan too big for a binary that runs is not a failing binary.
+        if (!tooMuch) showStatus($, `FAILING: ${why}`)
         if (warned) return
         warned = true
         try { $.ui.toast(`redact: ${why}. Withholding text until it runs.${notFound ? ` ${HINT}` : ''}`) } catch {}
@@ -302,6 +307,8 @@ export const register: Register = (on, options) => {
       drop: `redact failed to scan this prompt, so it was not sent${because(err)}`,
     }))
     if ('drop' in scanned) return scanned
+    // The scan worked, so a self-test that has not finished yet can now.
+    if (shown !== undefined && working === UNTESTED) await selfTest($, next, binary)
     const { masked, tags } = scanned
     if (tags.size === 0) return next(e)
     const n = countHidden(tags)
