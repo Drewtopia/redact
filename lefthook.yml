@@ -28,17 +28,9 @@ pre-push:
     check:
       run: cargo clippy --all-targets -- -D warnings && cargo test
       skip: [merge, rebase]
-    # A commit made where no hook ran reaches the push unchecked, so every pushed
-    # commit not yet on main is checked again. An all-zero sha is a branch deletion.
-    pushed-commits:
+  # A script, because lefthook skips a command when the push changes no files overall, and a
+  # secret added in one commit and removed in the next is still pushed.
+  scripts:
+    pushed-commits.sh:
+      runner: bash
       use_stdin: true
-      run: |
-        while read -r _ sha _ _; do
-          case "$sha" in *[!0]*) ;; *) continue ;; esac
-          for c in $(git rev-list "origin/main..$sha"); do
-            commit-check -m --no-banner --rev "$c" || exit 1
-          done
-          bash -o pipefail -c 'git log -p "origin/main..$1" --format=medium --no-abbrev-commit --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ |
-            betterleaks stdin --git-diff --no-banner --redact -c .betterleaks.toml' _ "$sha" || exit 1
-        done
-      skip: [merge, rebase]
