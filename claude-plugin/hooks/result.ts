@@ -52,8 +52,8 @@ export function walk(value: unknown, fn: (s: string) => string, st: WalkState, d
 // at the line break misses the rest of one. One with no closing quote (cut-off
 // output) ends at `to`.
 function quotedLines(raw: string, from: number, to: number): { start: number; end: number }[] {
-  const pairs = (opener: RegExp, inside: boolean): { start: number; end: number }[] => {
-    const out: { start: number; end: number }[] = []
+  const pairs = (opener: RegExp, inside: boolean) => {
+    const out: { start: number; end: number; closed: boolean }[] = []
     opener.lastIndex = raw.lastIndexOf('\n', from - 1) + 1
     for (let m = opener.exec(raw); m && opener.lastIndex <= to; m = opener.exec(raw)) {
       const start = opener.lastIndex
@@ -65,7 +65,7 @@ function quotedLines(raw: string, from: number, to: number): { start: number; en
       let c = closer.exec(raw)
       while (c && c[0] !== q) c = closer.exec(raw)
       const end = c?.index ?? to
-      out.push({ start, end })
+      out.push({ start, end, closed: c !== null })
       if (!inside) opener.lastIndex = Math.max(start, end + 1)
     }
     return out
@@ -77,9 +77,13 @@ function quotedLines(raw: string, from: number, to: number): { start: number; en
   // Code can stand before a template literal (`= x || `, a tag, a call), so its
   // backtick needs no `=` or `:`. A Markdown fence's three are not one. Which
   // two belong together is a guess (don`t), so if any pair crosses a line,
-  // everything from the first backtick on is hidden.
+  // or one is left over and they all span one, everything from the first
+  // backtick on is hidden.
   const bare = pairs(/(?<!`)(`)(?!``)/g, false)
-  if (bare.some(crosses)) out.push({ start: bare[0]!.start, end: Math.max(to, bare.at(-1)!.end) })
+  const [first, last] = [bare[0], bare.at(-1)]
+  if (first && last && (bare.some(crosses) || (!last.closed && crosses({ start: first.start, end: last.end })))) {
+    out.push({ start: first.start, end: Math.max(to, last.end), closed: last.closed })
+  }
   return out.map((p) => ({ start: Math.max(p.start, from), end: p.end }))
 }
 

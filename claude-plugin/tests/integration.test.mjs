@@ -689,6 +689,16 @@ for (const [name, id, lines] of [
   })
 }
 
+test('a value of several lines stays hidden with a lone backtick on its first line, at the end of the output', async () => {
+  const [a, b] = ['vd-one-4', 'vd-two-7']
+  const text = `PWD=/srv/app\nDB_PASSWORD=don\`t || dedent\`\n${a}\n${b}\n\``
+  const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+  assert.equal(r.deny, undefined, r.deny)
+  const shown = r.result.stdout
+  assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+  assert.equal(restore(shown), text)
+})
+
 test('Markdown code below a match stays visible', async () => {
   const rest = '\nRun `make` first\n```sh\nmake all\n```\nlast line\n'
   const r = await hook(() => ({ file: { content: `PWD=/srv/app${rest}` } })).call({ tool: 'Read', file_path: 'x.md' })
