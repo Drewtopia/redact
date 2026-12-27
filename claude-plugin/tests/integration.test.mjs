@@ -580,13 +580,17 @@ for (const [name, text, shown] of [
   })
 }
 
-const two = ['first-half', 'second-half']
+// Its own values for each case: one hidden once is hidden on sight later.
+const halves = (id) => [`first-${id}`, `second-${id}`]
+const [two, env, yaml, log] = ['docker', 'dotenv', 'yamlval', 'logged'].map(halves)
 const pem = ['-----BEGIN PRIV' + 'ATE KEY-----', 'QUJD'.repeat(16), 'c2hvcnQ=', '-----END PRIV' + 'ATE KEY-----'].join('\n')
 for (const [name, result, secrets] of [
   ['a PEM key in a file', { file: { content: `name: x\n${pem}\nafter: y\n` } }, pem.split('\n')],
   ['a PEM key in a field', { tls: { privateKey: pem } }, pem.split('\n')],
   ['a Docker Env entry', { Config: { Env: [`DB_PASSWORD=${two.join('\n')}`, 'PATH=/usr/bin'] } }, two],
-  ['a password field, quoted again in a log', { password: two.join('\n'), log: `got ${two.join('\n')} ok` }, two],
+  ['a single-quoted value in a file', { file: { content: `A=1\nDB_PASSWORD='${env.join('\n')}'\nLANG=en\n` } }, env],
+  ['a single-quoted value in Bash output', { stdout: `db:\n  password: '${yaml.join('\n  ')}'\nnext: line\n`, stderr: '' }, yaml],
+  ['a password field, quoted again in a log', { password: log.join('\n'), log: `got ${log.join('\n')} ok` }, log],
 ]) {
   test(`a secret of several lines stays hidden whole: ${name}`, async () => {
     const r = await hook(() => result).call({ tool: 'Read', file_path: 'synthetic.json' })

@@ -140,6 +140,14 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
   const inContext = [...valuesIn(masked[0] ?? '')].filter(([, t]) => tags.has(t))
   // A field's whole value is one secret, however many lines it has.
   const isWhole = (v: string) => [...unique, ...entries].some((s) => s.trim() === v.trim())
+  // So is one between a pair of quotes. A rule for a quoted value can stop at a
+  // line break, so the string's own scan may miss it.
+  const isQuoted = (v: string) => unique.some((s) => {
+    for (let i = s.indexOf(v); i >= 0; i = s.indexOf(v, i + 1)) {
+      if (i > 0 && /["'`]/.test(s[i - 1]!) && s[i + v.length] === s[i - 1]) return true
+    }
+    return false
+  })
   const heads: Head[] = []
   for (const [raw, tag] of valuesIn(masked[1] ?? '')) {
     if (!tags.has(tag)) continue
@@ -155,7 +163,7 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
     // the end of a line ran on. Only the line it started on stays hidden: each
     // string's own scan, where a line break is one, decides the lines after it.
     const head = /^[^\r\n]*/.exec(value)![0].trimEnd()
-    if (/[\r\n]/.test(value) && !isWhole(value) && unique.some((s) => s.includes(value))) {
+    if (/[\r\n]/.test(value) && !isWhole(value) && !isQuoted(value) && unique.some((s) => s.includes(value))) {
       // Nothing on that line, or only a YAML block's `|`, is no value.
       if (head && !/^[|>][-+0-9]*$/.test(head)) heads.push({ run: value, head, label })
       continue
