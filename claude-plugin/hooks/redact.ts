@@ -22,8 +22,9 @@ const because = (err: unknown): string =>
   err instanceof ScanFailed ? `: ${err.message.replace(/\.+$/, '')}.${err.notFound ? ` ${HINT}` : ''}` : '.'
 const NARROW = 'Narrow the output (head, grep, offset) and retry.'
 const WITHHELD = `redact could not scan this result, so it was withheld. ${NARROW}`
-// Narrowing cannot help a binary that was not found.
-const withheldBecause = (err: ScanFailed): string => `redact could not scan this result, so it was withheld${because(err)}${err.notFound ? '' : ` ${NARROW}`}`
+// Less output cannot help a binary that does not run.
+const BROKEN = 'Every result is withheld until redact is fixed, so do not retry: tell the person.'
+const withheldBecause = (err: ScanFailed): string => `redact could not scan this result, so it was withheld${because(err)} ${err.tooMuch ? NARROW : BROKEN}`
 const UNMAPPED = 'redact could not scan this result in full or map a hidden value back into it, so it was withheld. ' + NARROW
 const BLOCK_WITHHELD = '[redact withheld this text: the scan failed]'
 
@@ -191,6 +192,37 @@ async function checkVersion($: any, binary: string): Promise<void> {
   } catch {}
 }
 
+// The status line. A mod that is off shows none, so one that is on always
+// says so, and a failing one says why. Claude Code puts `redact:` in front.
+const ON = 'on'
+const UNTESTED = `${ON}, but not yet confirmed to hide a test password`
+// What it says while scans work. Only a self-test that finished may say plain
+// `on`: a scan that works does not show that passwords are hidden.
+let working = UNTESTED
+let shown: string | undefined
+function showStatus($: any, text: string): void {
+  if (text === shown) return
+  shown = text
+  try { $.ui.status(text) } catch {}
+}
+
+// One small scan at session start, so a binary that cannot run shows before
+// the first prompt. One that did not finish runs again with a later prompt.
+// The password is made up, and never enters the vault.
+const SELF_TEST = `password: ${'self-test-' + 'Zq8v42'}`
+async function selfTest($: any, next: Budget, binary: string): Promise<void> {
+  // A slow binary must not hold the session up.
+  const budget = { remainingMs: Math.min(next.budget.remainingMs, 3000) }
+  try {
+    const [found] = await scanner($, { budget }, binary)([SELF_TEST])
+    working = found?.length ? ON : `${ON}, but it did not hide a test password (is the credentials pack off?)`
+    showStatus($, working)
+  } catch (err) {
+    // Out of time says nothing about whether the binary works.
+    showStatus($, err instanceof ScanFailed && !err.tooMuch ? `FAILING: ${err.message}` : working)
+  }
+}
+
 let warned = false
 // The full path locate found after the bare name failed, used from then on.
 let located: string | undefined
@@ -208,12 +240,15 @@ function scanner($: any, next: Budget, binary: string, command?: string): Scan {
       onLocated: (path) => {
         located = path
       },
-      onBroken: (why, notFound) => {
+      onBroken: (why, notFound, tooMuch) => {
+        // One scan too big for a binary that runs is not a failing binary.
+        if (!tooMuch) showStatus($, `FAILING: ${why}`)
         if (warned) return
         warned = true
         try { $.ui.toast(`redact: ${why}. Withholding text until it runs.${notFound ? ` ${HINT}` : ''}`) } catch {}
       },
     })(texts)
+    if (shown !== undefined) showStatus($, working)
     // Once a session, after a scan worked, so a slow or old binary never blocks one.
     if (!versionChecked) await checkVersion($, located ?? binary)
     return spans
@@ -253,8 +288,10 @@ export const register: Register = (on, options) => {
 
   // 0. A resumed conversation, or this mod reloaded inside one: the values
   //    behind its placeholders are gone, so a tool call holding one is refused.
+  //    Then the self-test, for the status line.
   on('session.start', async ($, e, next) => {
     await readEarlier($)
+    await selfTest($, next, binary)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -270,6 +307,8 @@ export const register: Register = (on, options) => {
       drop: `redact failed to scan this prompt, so it was not sent${because(err)}`,
     }))
     if ('drop' in scanned) return scanned
+    // The scan worked, so a self-test that has not finished yet can now.
+    if (shown !== undefined && working === UNTESTED) await selfTest($, next, binary)
     const { masked, tags } = scanned
     if (tags.size === 0) return next(e)
     const n = countHidden(tags)
