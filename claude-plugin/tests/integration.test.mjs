@@ -672,6 +672,23 @@ for (const [name, id, line] of [
   })
 }
 
+// Quotes around the value that pair up wrongly.
+for (const [name, id, lines] of [
+  ['lone backticks above and below', 'va', (a, b) => `MSG=don\`t stop\nDB_PASSWORD=x || dedent\`\n${a}\n${b}\n\`\nNOTE=it\` on`],
+  ['a lone backtick above, the match ending inside the value', 'vb', (a, b) => `MSG=don\`t stop\nDB_PASSWORD=x || dedent\`\n${a}\n${b}\n, z\``],
+  ['a quoted value in inline code above', 'vc', (a, b) => `Set \`MODE='x'\` first\nDB_PASSWORD='\n${a}\n${b}\n'`],
+]) {
+  test(`a value of several lines stays hidden with ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `PWD=/srv/app\n${lines(a, b)}\nlast ${id}\n`
+    const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.stdout
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
 test('Markdown code below a match stays visible', async () => {
   const rest = '\nRun `make` first\n```sh\nmake all\n```\nlast line\n'
   const r = await hook(() => ({ file: { content: `PWD=/srv/app${rest}` } })).call({ tool: 'Read', file_path: 'x.md' })
