@@ -53,14 +53,18 @@ export function walk(value: unknown, fn: (s: string) => string, st: WalkState, d
 function quotedLines(raw: string, from: number, to: number): { start: number; end: number }[] {
   const out: { start: number; end: number }[] = []
   // `$'…'` is a shell string, `f'…'` or `rb'…'` a Python one.
-  const opener = /[=:]>?\s*(?:\$|[bfru]{1,2})?(["'`])/gi
+  const opener = /[=:]>?\s*(?:\$|[bfru]{1,2})?("""|'''|["'`])/gi
   opener.lastIndex = raw.lastIndexOf('\n', from - 1) + 1
   for (let m = opener.exec(raw); m && opener.lastIndex <= to; m = opener.exec(raw)) {
     const start = opener.lastIndex
-    // Not `\'`, nor one the value goes on after (`''`, `'\''`).
-    const closer = new RegExp(`(?<!\\\\)${m[1]}(?![\\w\\\\$"'\`])`, 'g')
+    const q = m[1]!
+    // Quotes that do not end the value match first, as longer pieces: `\'`,
+    // `'\''`, `'"'"'` and `''`. Nor does one the value goes on right after.
+    const closer = new RegExp(q.length === 3 ? `\\\\[^]|${q}` : `\\\\[^]|${q}\\\\.${q}|${q}"'"${q}|${q}${q}|${q}(?![\\w\\\\$"'\`])`, 'g')
     closer.lastIndex = start
-    const end = closer.exec(raw)?.index ?? to
+    let c = closer.exec(raw)
+    while (c && c[0] !== q) c = closer.exec(raw)
+    const end = c?.index ?? to
     if (end > from && /[\r\n]/.test(raw.slice(start, end))) out.push({ start: Math.max(start, from), end })
     opener.lastIndex = Math.max(start, end)
   }

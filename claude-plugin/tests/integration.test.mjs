@@ -610,6 +610,29 @@ for (const [name, result, secrets] of [
   })
 }
 
+// Quotes inside a value that do not end it, and Python's triple ones.
+for (const [name, id, quoted] of [
+  ["'\\\\'' before a space", 'sa', (a, b) => `'${a}\nit'\\'' x\n${b}'`],
+  ["'\\\\'' before a comma", 'sb', (a, b) => `'${a}\nit'\\'', x\n${b}'`],
+  ["'\\\\'' before a line break", 'sc', (a, b) => `'${a}'\\''\n${b}'`],
+  [`'"'"' before a space`, 'sd', (a, b) => `'${a}\nit'"'"' x\n${b}'`],
+  ["'' before a space", 'se', (a, b) => `'${a}\nit'' x\n${b}'`],
+  ['""" with the value on the next line', 'sf', (a, b) => `"""\n${a}\n${b}\n"""`],
+  ["''' with the value on the next line", 'sg', (a, b) => `'''\n${a}\n${b}\n'''`],
+  ['""" before punctuation', 'sh', (a, b) => `"""-${a}\n"x" ${b}"""`],
+]) {
+  test(`a quoted value of several lines is hidden to its real end: ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `PWD=/srv/app\nDB_PASSWORD=${quoted(a, b)}\nLANG=en\n`
+    const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.stdout
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.ok(shown.endsWith('\nLANG=en\n'), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
 test('only the quoted value of several lines is hidden, not the lines around it', async () => {
   const text = `PWD=/srv/app\nMSG=don't\nMODE='fast'\nDB_PASSWORD='${['ar-one-4', 'ar-two-7'].join('\n')}'\nLANG=en\n`
   const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'env' })
