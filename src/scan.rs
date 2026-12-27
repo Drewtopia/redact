@@ -151,7 +151,160 @@ fn key_before(text: &str, open: usize) -> Option<&str> {
     Some(key)
 }
 
+/// The text as a rule should also see it, with the bytes that sit before or
+/// inside a value on screen left out, and where each kept piece came from.
+struct View {
+    text: String,
+    /// (offset in `text`, offset in the original), one per kept piece.
+    pieces: Vec<(usize, usize)>,
+}
+
+impl View {
+    /// `text` without the byte ranges in `cut`, which are in order and apart.
+    fn without(text: &str, cut: impl Iterator<Item = (usize, usize)>) -> Option<Self> {
+        let mut view = View {
+            text: String::with_capacity(text.len()),
+            pieces: Vec::new(),
+        };
+        let mut from = 0;
+        for (start, end) in cut.chain([(text.len(), text.len())]) {
+            if start > from {
+                view.pieces.push((view.text.len(), from));
+                view.text.push_str(&text[from..start]);
+            }
+            from = end;
+        }
+        (view.text.len() < text.len()).then_some(view)
+    }
+
+    /// Where byte `at` of the view sits in the original.
+    fn origin(&self, at: usize) -> usize {
+        let i = self.pieces.partition_point(|(v, _)| *v <= at) - 1;
+        let (v, o) = self.pieces[i];
+        o + at - v
+    }
+
+    /// Moves spans found in the view to the original text. The end goes by the
+    /// last byte hidden, so what was cut after a value stays visible.
+    fn to_original(&self, spans: &mut [Span]) {
+        for s in spans {
+            s.start = self.origin(s.start);
+            s.end = self.origin(s.end - 1) + 1;
+        }
+    }
+}
+
+/// Without terminal colours and links, raw or written as an escape (`\u001b[33m`).
+/// The `m` that ends a colour code joins on to the value after it, so no rule
+/// that needs a word edge finds a coloured token.
+fn without_colours(text: &str) -> Option<View> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e)\[[0-?]*[ -/]*[@-~]",
+            r"|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)",
+        ))
+        .unwrap()
+    });
+    View::without(text, re.find_iter(text).map(|m| (m.start(), m.end())))
+}
+
+/// Without what `git diff`, `grep` and `cat -n` put before each line, so a rule
+/// for the start of a line finds `+DB_PASSWORD=…` and `.env:3:DB_PASSWORD=…`.
+fn without_line_prefixes(text: &str) -> Option<View> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    static HUNK: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?m)^(?:",
+            r"[ +-]?[+-]",                   // git diff, and a merge's two columns
+            r"|[ ]*[0-9]+[\t→]",             // cat -n
+            r"|(?:[^\s:=]+[:-])?[0-9]+[:-]", // grep -n, and its context lines
+            r"|[^\s:=]*[./][^\s:=]*:",       // grep over several files
+            r")",
+        ))
+        .unwrap()
+    });
+    let hunk = HUNK.get_or_init(|| Regex::new(r"(?m)^@@ ").unwrap());
+    let b = text.as_bytes();
+    // An unchanged line in a diff starts with one space. Elsewhere that space
+    // is the text's own.
+    let diff = hunk.is_match(text);
+    let mut cut: Vec<(usize, usize)> = re.find_iter(text).map(|m| (m.start(), m.end())).collect();
+    if diff {
+        cut.extend(
+            std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .filter(|&i| b.get(i) == Some(&b' '))
+                .map(|i| (i, i + 1)),
+        );
+        cut.sort_unstable();
+        cut.dedup_by(|b, a| {
+            let same = b.0 < a.1;
+            a.1 = if same { a.1.max(b.1) } else { a.1 };
+            same
+        });
+    }
+    View::without(text, cut.into_iter())
+}
+
+/// Every part of the text to hide. The rules run on the text as it is, and
+/// again without its colours and its line prefixes when it has any. The passes
+/// only add to each other: nothing a rule finds in the text as it is gets lost.
 pub fn scan(text: &str, loaded: &Loaded) -> Result<Vec<Span>, String> {
+    let mut words: Vec<Word> = Vec::new();
+    let mut remembered: HashSet<String> = HashSet::new();
+    let mut spans = rule_hits(text, loaded, &mut words, &mut remembered);
+
+    let plain = without_colours(text);
+    if let Some(plain) = &plain {
+        let mut found = rule_hits(&plain.text, loaded, &mut words, &mut remembered);
+        plain.to_original(&mut found);
+        spans.extend(found);
+    }
+    let coloured = plain.as_ref();
+    if let Some(bare) = without_line_prefixes(coloured.map_or(text, |p| &p.text)) {
+        let mut found = rule_hits(&bare.text, loaded, &mut words, &mut remembered);
+        bare.to_original(&mut found);
+        if let Some(plain) = coloured {
+            plain.to_original(&mut found);
+        }
+        spans.extend(found);
+    }
+
+    for list in &loaded.words {
+        for w in &list.words {
+            words.push(Word {
+                text: w.clone(),
+                label: list.label.clone(),
+                pack: "words".into(),
+                rule: list.name.clone(),
+            });
+        }
+    }
+    spans.extend(find_words(text, &words, &loaded.allow)?);
+    if let Some(plain) = &plain {
+        let mut found = find_words(&plain.text, &words, &loaded.allow)?;
+        plain.to_original(&mut found);
+        spans.extend(found);
+    }
+    label::clean_names(
+        &mut spans,
+        text,
+        words.iter().map(|w| w.text.as_str()),
+        &loaded.kinds,
+    );
+    Ok(merge(spans))
+}
+
+/// What each pack's rules find in `text`, adding the values to hide everywhere
+/// to `words`.
+fn rule_hits(
+    text: &str,
+    loaded: &Loaded,
+    words: &mut Vec<Word>,
+    remembered: &mut HashSet<String>,
+) -> Vec<Span> {
     // Keywords are a cheap test that a pack or rule could match at all.
     let low = text.to_lowercase();
     // Formatting around a keyword must not exclude a regex that accepts it.
@@ -177,8 +330,6 @@ pub fn scan(text: &str, loaded: &Loaded) -> Result<Vec<Span>, String> {
     let recs: OnceLock<Vec<Record>> = OnceLock::new();
 
     let mut spans = Vec::new();
-    let mut words: Vec<Word> = Vec::new();
-    let mut remembered: HashSet<String> = HashSet::new();
 
     for pack in &loaded.packs {
         if !has(&pack.keywords) {
@@ -288,24 +439,7 @@ pub fn scan(text: &str, loaded: &Loaded) -> Result<Vec<Span>, String> {
         }
     }
 
-    for list in &loaded.words {
-        for w in &list.words {
-            words.push(Word {
-                text: w.clone(),
-                label: list.label.clone(),
-                pack: "words".into(),
-                rule: list.name.clone(),
-            });
-        }
-    }
-    spans.extend(find_words(text, &words, &loaded.allow)?);
-    label::clean_names(
-        &mut spans,
-        text,
-        words.iter().map(|w| w.text.as_str()),
-        &loaded.kinds,
-    );
-    Ok(merge(spans))
+    spans
 }
 
 /// How far, in bytes, `clue_near` looks either side of a value. Without a
@@ -644,6 +778,67 @@ mod tests {
         assert!(
             out.contains("core.editor=nvim") && out.contains("git@github.com"),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn a_secret_after_a_colour_code_or_a_line_prefix() {
+        const TOKEN: &str = "ghp_FAKEfakeFAKEfake0123456789abcdefGHIJ";
+        const PASS: &str = "Zq8vFakePass42";
+        for text in [
+            format!("\x1b[33m{TOKEN}\x1b[0m"),
+            format!("\x1b[38;5;208m{TOKEN}\x1b[m tail"),
+            format!(r#"{{"log":"\u001b[33m{TOKEN}\u001b[0m"}}"#),
+            format!("\x1b]8;;https://x.test\x07{TOKEN}\x1b]8;;\x07"),
+        ] {
+            hides(&text, TOKEN, "SECRET");
+        }
+        for line in ["DB_PASSWORD=", "SMTP_PASS=", "SIGNING_KEY=", "password: "] {
+            for prefix in [
+                "+",
+                "-",
+                "++",
+                " +",
+                ".env:3:",
+                ".env:",
+                "3:",
+                ".env-3-",
+                "3-",
+                "     3\t",
+                "3→",
+                "\x1b[32m+\x1b[m\x1b[32m",
+                "\x1b[35m.env\x1b[m\x1b[36m:\x1b[m",
+            ] {
+                let out = azure(&format!("{prefix}{line}{PASS}\nafter\n"));
+                assert!(!out.contains(PASS), "{prefix}{line} still shows: {out}");
+                assert!(out.starts_with(&format!("{prefix}{line}[")), "{out}");
+                assert!(out.ends_with("\nafter\n"), "hid a later line: {out}");
+            }
+            let diff = format!("@@ -1,2 +1,2 @@\n {line}{PASS}\n+MODE=new\n");
+            assert!(!azure(&diff).contains(PASS), "diff context: {diff}");
+        }
+        hides(
+            &format!("\x1b[34mpassword\x1b[0m: \x1b[33m{PASS}\x1b[0m"),
+            PASS,
+            "SECRET",
+        );
+        // Split by a colour, as `grep --color` marks part of a value.
+        let split = azure("token: Zq8v\x1b[31mFake\x1b[mPass42");
+        assert!(
+            !split.contains("Zq8v") && !split.contains("Pass42"),
+            "{split}"
+        );
+    }
+
+    #[test]
+    fn colours_and_line_prefixes_alone_change_nothing() {
+        keeps("\x1b[32m+let total = 3;\x1b[m\n-é🙂 old\n src/main.rs:12:fn main() {\n");
+        keeps("@@ -1 +1 @@\n MODE=old\n+MODE=new\n+NEXT_PAGE_TOKEN=cursor123456\n");
+        keeps("2026-12-27T10:00:00 started\n10:32:01 ready\nC:\\tools\\bin\n");
+        // Offsets are the original's, after characters of more than one byte.
+        assert_eq!(
+            azure("é🙂\n\x1b[1mé\x1b[m\n+SMTP_PASS=Zq8vFakePass42\n"),
+            "é🙂\n\x1b[1mé\x1b[m\n+SMTP_PASS=[ENV-VALUE-…]\n"
         );
     }
 
