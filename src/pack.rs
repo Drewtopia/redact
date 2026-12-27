@@ -2082,7 +2082,8 @@ impl Check {
 fn is_code(v: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        const TYPE: &str = r"(?:string|str|String|SecretStr|SecretString|bytes|Bytes|Buffer|Uint8Array|number|boolean|unknown|undefined|null|None|(?:Option|Optional|Vec|Box|Promise|Secret)[<\[][&\w<>\[\]]*)";
+        // Only known names count inside a generic: `Secret<hunter2>` can be a password.
+        const TYPE: &str = r"(?:(?:Option|Optional|Vec|Box|Promise|Secret)[<\[]&?)*(?:string|str|String|SecretStr|SecretString|bytes|Bytes|Buffer|Uint8Array|u8|number|boolean|unknown|undefined|null|None)[>\]]*";
         Regex::new(&format!(
             r"(?x)^(?:
               # ${{{{ secrets.NAME }}}} in a GitHub Actions file, and ${{NAME:?message}} in a shell
