@@ -253,12 +253,15 @@ export async function locate($: any, name: string): Promise<string | undefined> 
 }
 
 // The binary would not start, exited non-zero or printed something unreadable.
-// `notFound` is the one case where pointing the person at PATH helps.
+// `notFound` is the one case where pointing the person at PATH helps, and
+// `tooMuch` (out of time, or more output than fits) the one where less text does.
 export class ScanFailed extends Error {
   notFound: boolean
-  constructor(why: string, notFound = false) {
+  tooMuch: boolean
+  constructor(why: string, { notFound = false, tooMuch = false } = {}) {
     super(why)
     this.notFound = notFound
+    this.tooMuch = tooMuch
   }
 }
 
@@ -290,9 +293,9 @@ export function binaryScan($: any, o: ScanOptions): Scan {
   return async (pieces) => {
     if (pieces.length === 0) return []
     const joined = pieces.join(SEP)
-    const fail = (why: string, notFound = false) => {
-      o.onBroken?.(why, notFound)
-      return new ScanFailed(why, notFound)
+    const fail = (why: string, kind: { notFound?: boolean; tooMuch?: boolean } = {}) => {
+      o.onBroken?.(why, kind.notFound ?? false)
+      return new ScanFailed(why, kind)
     }
     // An env var, not --command: a build too old to know it still runs.
     const exec = (binary: string, cwd?: string) =>
@@ -330,15 +333,15 @@ export function binaryScan($: any, o: ScanOptions): Scan {
       }
     }
     if (!('ran' in run)) {
-      if (run.timedOut) throw fail(`\`${o.binary} scan\` did not finish within ${o.timeoutMs} ms`)
+      if (run.timedOut) throw fail(`\`${o.binary} scan\` did not finish within ${o.timeoutMs} ms`, { tooMuch: true })
       if (folder === 'unchecked') throw fail(`could not start \`${o.binary}\`, and could not check whether this session's folder exists`)
-      if (/ENOENT|not found|no such file|cannot find/i.test(run.message)) throw fail(`\`${o.binary}\` was not found`, true)
+      if (/ENOENT|not found|no such file|cannot find/i.test(run.message)) throw fail(`\`${o.binary}\` was not found`, { notFound: true })
       throw fail(`could not start \`${o.binary}\` (${run.message})`)
     }
     const r = run.ran
     if (r.exitCode !== 0 || r.isStdoutTruncated) {
       const said = r.stderr.trim().split('\n')[0]
-      throw fail(`\`${o.binary} scan\` exit ${r.exitCode}${said ? `: ${said}` : ''}`)
+      throw fail(`\`${o.binary} scan\` exit ${r.exitCode}${said ? `: ${said}` : ''}`, { tooMuch: r.exitCode === 0 })
     }
     let spans: unknown
     try {

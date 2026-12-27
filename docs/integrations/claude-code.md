@@ -27,6 +27,19 @@ Before you install, turn off any other redacting mod, such as `transcript-redact
 
 Your [config](../reference/config) applies as it does in a pipe: the same packs, `me`, `env`, `allow`, and overrides. The mod runs redact in the session's folder, so `dir` overrides and `env_files` follow the project you are in.
 
+## Check that it is on
+
+When a session starts, the mod hides a made-up password as a test and shows the result as a status line under the prompt:
+
+| Status | What it means |
+| :- | :- |
+| `redact: on` | The binary runs and hid the test password |
+| `redact: on, but it did not hide a test password (is the credentials pack off?)` | The binary runs, but your config leaves passwords visible |
+| `redact: FAILING: <reason>` | The binary cannot run, so the mod withholds text instead of passing it on. See [When redact cannot run](#when-redact-cannot-run) |
+| No status | **The mod is off.** Nothing is hidden. Check that it is installed and enabled in the `/plugin` menu |
+
+The status changes during the session if redact stops working or starts again. `claude -p` has no status line.
+
 ## What it covers
 
 | Where text enters | What the mod does |
@@ -119,7 +132,7 @@ The mod fails closed. It withholds the text instead of passing it on raw when th
 - exits with an error, such as a pack that will not load
 - does not finish in time
 
-A toast says why, and only a binary that was not found gets the hint about `PATH`.
+The status line and a toast say why, and only a binary that was not found gets the hint about `PATH`. Claude is told to tell you instead of retrying, since every result is withheld until redact is fixed. Only when a scan ran out of time, or found more than fits, is Claude told to narrow the output and retry.
 
 If the session's folder was removed while the session ran, such as a worktree removed after its merge, no process can start there. The mod then runs redact from the nearest folder above it that still exists. From there, redact sees less of the removed folder's settings:
 

@@ -477,3 +477,62 @@ test('an earlier conversation that cannot be read gets a toast', async ($, on) =
   await startSession($)
   expect(toasts.join('\n')).toContain('earlier placeholder')
 })
+
+// The status line at session start: what a person sees when nothing else shows.
+function statuses(on: any): (string | undefined)[] {
+  const shown: (string | undefined)[] = []
+  on('ui.status', (_$: unknown, e: any) => (shown.push(e.text), { value: undefined }))
+  resumed(on, [])
+  return shown
+}
+const exits = (on: any, run: { exitCode: number; stdout: string; stderr?: string }) => {
+  on('ui.notice', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...run } }))
+}
+
+test('a session starts with a self-test, and the status says redact is on', async ($, on) => {
+  const shown = statuses(on)
+  fakeRedact(on)
+  await startSession($)
+  expect(shown).toEqual(['on'])
+})
+
+test('a binary that cannot run shows FAILING and the reason from the start, and on again once it works', async ($, on) => {
+  const shown = statuses(on)
+  let broken = true
+  fakeRedact(on, 'SECRET', () => (broken ? 'failed to start: EACCES' : undefined))
+  on('session.cwd', () => ({ value: '/work' }))
+  on('fs.exists', (_$: unknown, e: any) => ({ value: e.path === '/work' }))
+  mock.env(on, { HOME: '/home/t' })
+  on('tool.call', () => ({ result: 'ok' }))
+  await startSession($)
+  expect(shown).toHaveLength(1)
+  expect(shown[0]).toMatch(/^FAILING: .*EACCES/)
+  broken = false
+  await call($, { tool: 'Bash', command: 'ls' })
+  await call($, { tool: 'Bash', command: 'ls' })
+  expect(shown.slice(1)).toEqual(['on'])
+})
+
+test('a binary that runs but does not hide the test password is not called plainly on', async ($, on) => {
+  const shown = statuses(on)
+  exits(on, { exitCode: 0, stdout: '[]' })
+  await startSession($)
+  expect(shown).toEqual(['on, but it did not hide a test password (is the credentials pack off?)'])
+})
+
+test('a failing binary gives no advice to narrow the output', async ($, on) => {
+  exits(on, { exitCode: 3, stdout: '', stderr: 'pack would not load' })
+  on('tool.call', () => ({ result: `TOKEN=${TOKEN}` }))
+  const r = await call($, { tool: 'Bash', command: 'cat .env' })
+  expect(r.deny).toContain('pack would not load')
+  expect(r.deny).not.toContain('Narrow')
+  expect(r.deny).toContain('until redact is fixed')
+})
+
+test('a scan that ran out of time still advises a narrower output', async ($, on) => {
+  fakeRedact(on, 'SECRET', () => 'aborted: still running after 1000ms')
+  on('tool.call', () => ({ result: `TOKEN=${TOKEN}` }))
+  expect((await call($, { tool: 'Bash', command: 'cat .env' })).deny).toContain('Narrow')
+})
