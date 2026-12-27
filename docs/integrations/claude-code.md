@@ -100,13 +100,15 @@ When a tool prints a value the mod handed it, that value comes back hidden, even
 
 ### After you resume a session
 
-The mod keeps real values in memory only, never on disk. After `claude --resume`, or after the mod reloads, the placeholders already in the conversation have no value behind them. A tool call that holds one is refused before it runs, so Write cannot save `[SECRET-a1b2c3d4]` over your real token. The refusal tells Claude to read the source again, and the new placeholder works as usual.
+The mod keeps real values in memory only, never on disk. After `claude --resume`, or after the mod reloads, the placeholders already in the conversation have no value behind them. A tool call that holds one the mod found in the conversation is refused before it runs, so Write cannot save `[SECRET-a1b2c3d4]` over your real token. The mod cannot find every one: see [What it misses](#what-it-misses). The refusal tells Claude to read the source again, and the new placeholder works as usual.
 
-Text that only looks like a placeholder, such as an example in a doc, still works. If the earlier conversation showed that same text, the mod cannot tell which it was, so the first call that uses it is refused too. Once Claude reads the file again, it can edit it.
+Text that only looks like a placeholder, such as an example in a doc, still works. If the earlier conversation showed that same text, the mod cannot tell which it was, so the first call that uses it is refused too. Once Claude reads the file again, it can edit it, or quote it in a commit message.
 
 ## What it misses
 
 - **PDFs and images.** The mod cannot read a PDF's text, so a PDF goes to Claude unscanned, whether it is `@`-mentioned or opened with Read. Images also go unscanned, because they reach Claude as pictures.
+- **Old placeholders in a very long conversation.** After a resume, the mod reads the newest 4096 messages, which is all Claude Code returns. A placeholder that appears only in older ones is not refused, so Write can save it over the real value.
+- **Old placeholders when the conversation cannot be read.** A message on screen tells you, but no call is refused, so Write can save an old placeholder over the real value. Have Claude read the source again before it writes.
 - **A resumed subagent's old placeholders.** After a resume, the mod reads the main conversation only. If Claude continues a subagent from before the resume, a placeholder that only the subagent saw is not refused, and can be written to a file as text.
 - **An `allow` added mid-session.** The mod keeps hiding a value it hid earlier in the session, wherever it turns up. Start a new session for the `allow` to take effect.
 

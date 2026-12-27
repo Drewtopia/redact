@@ -454,6 +454,20 @@ test('after a resume, placeholder text that is file content is still written as 
   expect(seen.at(-1).new_string).toBe(`${doc} Yes.`)
 })
 
+test('after a resume, placeholder text read from a file goes into a commit or an MCP call as it is', async ($, on) => {
+  const doc = 'A value reads `[SECRET-dddd4444]` once hidden.'
+  const seen = tools(on, (e) => (e.tool === 'Read' ? doc : 'ok'))
+  resumed(on, [readRow(doc)])
+  await startSession($)
+
+  const shown = String((await call($, { tool: 'Read', file_path: 'a.md' })).result)
+  expect(shown).toContain('[LITERAL-')
+  await call($, { tool: 'Bash', command: `git commit -m '${shown}'` })
+  expect(seen.at(-1).command).toBe(`git commit -m '${doc}'`)
+  await call($, { tool: 'mcp__app__save', nested: [{ text: shown }] })
+  expect(seen.at(-1).nested[0].text).toBe(doc)
+})
+
 test('a conversation resumed inside a running session is read too', async ($, on) => {
   const seen = tools(on, () => 'ok')
   const rows: unknown[] = []

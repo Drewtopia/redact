@@ -74,6 +74,10 @@ export function restore(text: string, onValue?: (v: string) => void): string {
 
 export const isLiteral = (tag: string): boolean => /^\[LITERAL-[0-9a-f]{8}\]$/.test(tag)
 
+// Puts back only the placeholder text a LITERAL escapes, never a value: for a
+// call that must not get one, but would otherwise save the LITERAL tag itself.
+export const restoreLiterals = (text: string): string => text.replace(TAG, (t) => (isLiteral(t) ? (byTag.get(t) ?? t) : t))
+
 // The real value behind each live placeholder in `text`, with its placeholder.
 // With `literals`, also each LITERAL tag with the placeholder text it escapes.
 export function valuesIn(text: string, { literals = false } = {}): Map<string, string> {

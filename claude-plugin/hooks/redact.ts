@@ -1,5 +1,5 @@
 import type { Register, PromptContextBlock } from 'claude-code'
-import { binaryScan, scrub, restore, valuesIn, lostIn, noteEarlier, isLiteral, ScanFailed, type MaskOptions, type Scan } from './vault.ts'
+import { binaryScan, scrub, restore, restoreLiterals, valuesIn, lostIn, noteEarlier, isLiteral, ScanFailed, type MaskOptions, type Scan } from './vault.ts'
 import { maskResult, walk } from './result.ts'
 
 // redact for Claude Code: every text that enters the conversation goes
@@ -298,7 +298,8 @@ export const register: Register = (on, options) => {
     // Real values this call was handed: whatever the tool prints of them
     // comes back hidden, even bare and short, where no rule would fire.
     const handed = new Set<string>()
-    const input = isLocal ? (walk({ ...e }, (s) => restore(s, (v) => handed.add(v)), { incomplete: false }) as typeof e) : e
+    const putBack = isLocal ? (s: string) => restore(s, (v) => handed.add(v)) : outgoing !== undefined ? restoreLiterals : undefined
+    const input = putBack ? (walk({ ...e }, putBack, { incomplete: false }) as typeof e) : e
     const active = SHELL_ACTIVE[e.tool]
     if (active && [...handed].some((v) => active.test(v))) {
       return {
