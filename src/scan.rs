@@ -231,27 +231,32 @@ fn without_line_prefixes(text: &str) -> Option<View> {
             r"|[^\s:=]+:(?:\.|[^\s:=/][^\s:=]*[./])[^\s:=]*:",
             r"|[^\s:=]*[./][^\s:=]*:",
             // Any other file name, when an assignment follows it.
-            r")|((?:[^\s:=]+:)?[^\s:=/][^\n:=]*:)(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=)",
+            r")|((?:[^\s:=]+:)?[^\s:=/][^\n:=]*:)(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=)",
         ))
         .unwrap()
     });
-    let hunk = HUNK.get_or_init(|| Regex::new(r"(?m)^@@ ").unwrap());
-    let b = text.as_bytes();
-    // An unchanged line in a diff starts with one space. Elsewhere that space
-    // is the text's own.
-    let diff = hunk.is_match(text);
+    let hunk = HUNK.get_or_init(|| Regex::new(r"(?m)^@@+ ").unwrap());
     let mut cut: Vec<(usize, usize)> = re
         .captures_iter(text)
         .filter_map(|c| c.get(1).or(c.get(2)))
         .map(|m| (m.start(), m.end()))
         .collect();
-    if diff {
-        cut.extend(
-            std::iter::once(0)
-                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-                .filter(|&i| b.get(i) == Some(&b' '))
-                .map(|i| (i, i + 1)),
-        );
+    // An unchanged line in a diff starts with a space, or in a merge's diff with
+    // one per parent: `@@@ ` for two. Elsewhere those spaces are the text's own.
+    if let Some(first) = hunk.find(text) {
+        let mut columns = first.len() - 2;
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            if let Some(m) = hunk.find(line) {
+                columns = m.len() - 2;
+            }
+            let marks = line.bytes().take(columns);
+            let n = marks.take_while(|b| b" +-".contains(b)).count();
+            if n > 0 {
+                cut.push((start, start + n));
+            }
+            start += line.len();
+        }
         cut.sort_unstable();
         cut.dedup_by(|b, a| {
             let same = b.0 < a.1;
@@ -853,6 +858,28 @@ mod tests {
             }
             let diff = format!("@@ -1,2 +1,2 @@\n {line}{PASS}\n+MODE=new\n");
             assert!(!azure(&diff).contains(PASS), "diff context: {diff}");
+            // A merge's diff has a column per parent, and one more `@` for each.
+            for (hunk, columns) in [
+                ("@@@ -1 -1 +1 @@@", ["  ", "+ ", " +"]),
+                ("@@@@ -1 -1 -1 +1 @@@@", ["   ", "+++", "  +"]),
+            ] {
+                for column in columns {
+                    let out = azure(&format!("{hunk}\n{column}{line}{PASS}\n"));
+                    assert!(!out.contains(PASS), "merge diff: {out}");
+                }
+            }
+        }
+        // `grep` without `-n`, in a file whose name has a space or no dot.
+        for line in [
+            "DB_PASSWORD=",
+            "DB_PASSWORD = ",
+            "db-password=",
+            "db.password=",
+        ] {
+            for prefix in ["Makefile:", "my file.env:", "my file.env:3:"] {
+                let out = azure(&format!("{prefix}{line}{PASS}\n"));
+                assert!(!out.contains(PASS), "{prefix}{line} still shows: {out}");
+            }
         }
         hides(
             &format!("\x1b[34mpassword\x1b[0m: \x1b[33m{PASS}\x1b[0m"),
