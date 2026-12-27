@@ -1,4 +1,4 @@
-import { scrub, mint, valuesIn, type MaskOptions, type Scan } from './vault.ts'
+import { scrub, mint, valuesIn, TAG, type MaskOptions, type Scan } from './vault.ts'
 
 // Masking a tool's result: every string in it, keys included, plus its text
 // and context. A value found only by its field name, or only in the result
@@ -47,6 +47,97 @@ export function walk(value: unknown, fn: (s: string) => string, st: WalkState, d
   return out
 }
 
+// Each value in quotes after `=` or `:`, or in backticks anywhere, that crosses
+// a line break and touches raw[from, to), without its quotes. A rule that stops
+// at the line break misses the rest of one. One with no closing quote (cut-off
+// output) ends at `to`.
+function quotedLines(raw: string, from: number, to: number): { start: number; end: number }[] {
+  const pairs = (opener: RegExp, inside: boolean) => {
+    const out: { start: number; end: number; closed: boolean }[] = []
+    opener.lastIndex = raw.lastIndexOf('\n', from - 1) + 1
+    for (let m = opener.exec(raw); m && opener.lastIndex <= to; m = opener.exec(raw)) {
+      const start = opener.lastIndex
+      const q = m[1]!
+      // Quotes that do not end the value match first, as longer pieces: `\'`,
+      // `'\''`, `'"'"'` and `''`. Nor does one the value goes on right after.
+      const closer = new RegExp(q.length === 3 ? `\\\\[^]|${q}` : `\\\\[^]|${q}\\\\.${q}|${q}"'"${q}|${q}${q}|${q}(?![\\w\\\\$"'\`])`, 'g')
+      closer.lastIndex = start
+      let c = closer.exec(raw)
+      while (c && c[0] !== q) c = closer.exec(raw)
+      const end = c?.index ?? to
+      out.push({ start, end, closed: c !== null })
+      if (!inside) opener.lastIndex = Math.max(start, end + 1)
+    }
+    return out
+  }
+  const crosses = (p: { start: number; end: number }) => p.end > from && /[\r\n]/.test(raw.slice(p.start, p.end))
+  // `$'…'` is a shell string, `f'…'` or `rb'…'` a Python one. Openers inside a
+  // value count too: a quote paired wrongly must not swallow the next opener.
+  const out = pairs(/[=:]>?\s*(?:\$|[bfru]{1,2})?("""|'''|["'`])/gi, true).filter(crosses)
+  // Code can stand before a template literal (`= x || `, a tag, a call), so its
+  // backtick needs no `=` or `:`. A Markdown fence's three are not one. Which
+  // two belong together is a guess (don`t), so if any pair crosses a line,
+  // or one is left over and they all span one, everything from the first
+  // backtick on is hidden.
+  const bare = pairs(/(?<!`)(`)(?!``)/g, false)
+  const [first, last] = [bare[0], bare.at(-1)]
+  if (first && last && (bare.some(crosses) || (!last.closed && crosses({ start: first.start, end: last.end })))) {
+    out.push({ start: first.start, end: Math.max(to, last.end), closed: last.closed })
+  }
+  return out.map((p) => ({ start: Math.max(p.start, from), end: p.end }))
+}
+
+// Hides `head` where `run` starts in `raw`, and any quoted value of several
+// lines in `run`, in `masked`, the same text with some parts hidden already.
+// By position: a head can be a plain word (`true`) that must stay visible
+// everywhere else.
+type Head = { run: string; head: string; label: string }
+function hideHeads(raw: string, masked: string, heads: Head[], tags: Set<string>): string {
+  const here = heads.filter((h) => raw.includes(h.run))
+  if (here.length === 0) return masked
+  // Where each part hidden already sits in `raw`.
+  const valueOf = new Map([...valuesIn(masked, { literals: true })].map(([v, t]) => [t, v]))
+  const parts: { start: number; end: number; tag?: string; label: string }[] = []
+  let pos = 0
+  let cur = 0
+  for (const m of masked.matchAll(TAG)) {
+    const value = valueOf.get(m[0])
+    const start = pos + m.index - cur
+    // Placeholder text the raw string itself holds.
+    if (value === undefined || !raw.startsWith(value, start)) continue
+    parts.push({ start, end: start + value.length, tag: m[0], label: m[0].slice(1, -10) })
+    pos = start + value.length
+    cur = m.index + m[0].length
+  }
+  if (raw.slice(pos) !== masked.slice(cur)) throw new Error('redact: a hidden value cannot be placed')
+  const hide = (start: number, end: number, label: string) => {
+    if (parts.some((p) => p.start <= start && p.end >= end)) return
+    for (const p of parts.filter((p) => p.start < end && p.end > start)) {
+      start = Math.min(start, p.start)
+      end = Math.max(end, p.end)
+      parts.splice(parts.indexOf(p), 1)
+    }
+    parts.push({ start, end, label })
+  }
+  for (const { run, head, label } of here) {
+    for (let i = raw.indexOf(run); i >= 0; i = raw.indexOf(run, i + run.length)) {
+      for (const q of quotedLines(raw, i, i + run.length)) hide(q.start, q.end, label)
+      const end = i + head.length
+      // The string's own scan found the value here and ended it at its closing
+      // quote or comma, which the JSON view reads as part of it.
+      if (parts.some((p) => p.start === i && p.end <= end && /^["'`,;)}\]\s]*$/.test(raw.slice(p.end, end)))) continue
+      if (head) hide(i, end, label)
+    }
+  }
+  let out = ''
+  let at = 0
+  for (const p of parts.sort((a, b) => a.start - b.start)) {
+    out += raw.slice(at, p.start) + (p.tag ?? mint(p.label, raw.slice(p.start, p.end), tags))
+    at = p.end
+  }
+  return out + raw.slice(at)
+}
+
 // What a tool gave back. `text` is read only when `isError` is set.
 export type ToolOutput = { result?: unknown; text?: string; context?: string[]; isError?: boolean }
 
@@ -74,8 +165,13 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
   const named = fields(r.result).join('\n')
   // Keep JSON structure for contextual rules, including fields too long or
   // multiline for `fields`. Its escaped values are decoded before rewriting.
+  // The values of `NAME=value` list entries, as in Docker's `Env`.
+  const entries: string[] = []
   const structured = typeof r.result === 'object' && r.result !== null
-    ? JSON.stringify(r.result, (_key, value) => typeof value === 'bigint' ? String(value) : value)
+    ? JSON.stringify(r.result, function (this: unknown, _key, value) {
+        if (typeof value === 'string' && Array.isArray(this) && /^[\w.-]+=/.test(value)) entries.push(value.slice(value.indexOf('=') + 1))
+        return typeof value === 'bigint' ? String(value) : value
+      })
     : ''
   const texts = [named, structured, ...unique]
   const { masked, tags } = await scrub(scan, texts, mask)
@@ -86,6 +182,17 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
   // Values this scan found with their field name, longest first. A placeholder
   // already in the result (a subagent's answer) was not found here.
   const inContext = [...valuesIn(masked[0] ?? '')].filter(([, t]) => tags.has(t))
+  // A field's whole value is one secret, however many lines it has.
+  const isWhole = (v: string) => [...unique, ...entries].some((s) => s.trim() === v.trim())
+  // So is one between a pair of quotes. A rule for a quoted value can stop at a
+  // line break, so the string's own scan may miss it.
+  const isQuoted = (v: string) => unique.some((s) => {
+    for (let i = s.indexOf(v); i >= 0; i = s.indexOf(v, i + 1)) {
+      if (i > 0 && /["'`]/.test(s[i - 1]!) && s[i + v.length] === s[i - 1]) return true
+    }
+    return false
+  })
+  const heads: Head[] = []
   for (const [raw, tag] of valuesIn(masked[1] ?? '')) {
     if (!tags.has(tag)) continue
     // A match that cuts through JSON syntax (ends mid-escape) cannot be mapped safely.
@@ -95,7 +202,18 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
     } catch {
       return { withhold: 'redact: a match in this result ran into its JSON syntax, so it could not be mapped back and the result was withheld. Narrow the call and retry.' }
     }
-    inContext.push([value, mint(tag.slice(1, -10), value, tags)])
+    const label = tag.slice(1, -10)
+    // A line break here is the two characters `\n`, so a rule that stops at
+    // the end of a line ran on. Only the line it started on, and a quoted value
+    // of several lines, stay hidden: each string's own scan, where a line break
+    // is one, decides the rest.
+    const head = /^[^\r\n]*/.exec(value)![0].trimEnd()
+    if (/[\r\n]/.test(value) && !isWhole(value) && !isQuoted(value) && unique.some((s) => s.includes(value))) {
+      // Nothing on that line, or only a YAML block's `|`, is no value.
+      heads.push({ run: value, head: /^[|>][-+0-9]*$/.test(head) ? '' : head, label })
+      continue
+    }
+    inContext.push([value, mint(label, value, tags)])
   }
   inContext.sort(([a], [b]) => b.length - a.length)
   // Where a hidden value can be put back: the whole string, or inside it when
@@ -110,7 +228,8 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
   // unless a string's own scan already hid it there (a short project name inside a URL).
   const placed = ([v, tag]: [string, string]) => unique.some((s) => sitsIn(s, v) || (s.includes(v) && lookup.get(s)!.includes(tag)))
   if (!inContext.every(placed)) return { withhold: 'redact: a hidden value in this result could not be put back in place, so the result was withheld. Narrow the call and retry.' }
-  const fix = (s: string): string => {
+  const fix = (s: string): string => hideHeads(s, placeFound(s), heads, tags)
+  const placeFound = (s: string): string => {
     const masked = lookup.get(s) ?? s
     // A value found with its field name can hold one this string's own scan
     // hid (a token on one line of a password). Hiding the inner one first

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { register } from '../hooks/redact.ts'
-import { TAG } from '../hooks/vault.ts'
+import { TAG, restore } from '../hooks/vault.ts'
 // The everyday-output corpus. An import runs before this file's own tests
 // register, so the corpus runs first, before these tests remember any value.
 import './corpus.test.mjs'
@@ -550,4 +550,166 @@ test('a prompt typed in a session whose folder is gone is scanned by the real bi
   assert.equal(r.drop, undefined, r.drop)
   assert.ok(!r.text.includes(password), r.text)
   assert.equal(cwds.at(-1), dir)
+})
+
+// In the result read as JSON a line break is the two characters `\n`, so a
+// rule that hides to the end of a line runs on there. The lines after it show
+// what the binary shows of the raw text.
+const T = '[TAG]'
+const tagged = (text) => text.replace(/\[[A-Z][A-Z0-9-]*-[0-9a-f]{8}\]/g, T)
+for (const [name, text, shown] of [
+  ['PWD at the start of env', 'PWD=/Users/sam/dev/tool\nHOME=/Users/sam\nLANG=en\n', `PWD=${T}\nHOME=/Users/sam\nLANG=en\n`],
+  ['a password field in a TypeScript interface', 'interface Login {\n  user: string\n  password: string\n  remember: boolean\n}\n', `interface Login {\n  user: string\n  password: ${T}\n  remember: boolean\n}\n`],
+  ['Windows line endings', 'PWD=/Users/sam/dev/tool\r\nHOME=/Users/sam\r\n', `PWD=${T}\r\nHOME=/Users/sam\r\n`],
+  // Found only in the JSON view: its own line stays hidden, there and nowhere else.
+  ['a name only the JSON view takes for a secret', 'KEYBOARD=plain\nLAYOUT=plain\n', `KEYBOARD=${T}\nLAYOUT=plain\n`],
+  ['a value on the line below its name', 'password:\nnext: line\nlast: line\n', 'password:\nnext: line\nlast: line\n'],
+  ['docker inspect printed as text', `[\n  "DB_PASSWORD=${'made-up-' + 'pw-42'}",\n  "PATH=/usr/bin"\n]\n`, `[\n  "DB_PASSWORD=${T}",\n  "PATH=/usr/bin"\n]\n`],
+  ['a YAML block', 'password: |\n  first-line-x\n  second-line-x\nnext: line\n', `password: |\n${T}\nnext: line\n`],
+]) {
+  test(`later lines stay visible: ${name}`, async () => {
+    for (const [tool, result, read] of [
+      ['Read', { type: 'text', file: { filePath: 'synthetic.txt', content: text } }, (r) => r.file.content],
+      ['Bash', { stdout: text, stderr: '', interrupted: false }, (r) => r.stdout],
+    ]) {
+      const r = await hook(() => result).call({ tool, file_path: 'synthetic.txt', command: 'cat synthetic.txt' })
+      assert.equal(r.deny, undefined, r.deny)
+      assert.equal(tagged(read(r.result)), shown)
+      assert.equal(restore(read(r.result)), text)
+    }
+  })
+}
+
+// Its own values for each case, sharing no run of 6 characters with any other
+// test's: one hidden once, or a piece of one, is hidden on sight later.
+const [two, env, yaml, log, pwd, crlf, bash, tick, comma, quote, cut] = [
+  ['dk-one-4', 'dk-two-7'], ['ev1x', 'ev2y'], ['ym-one-4', 'ym-two-7'], ['lg-one-4', 'lg-two-7'],
+  ['pd-one-4', 'pd-two-7'], ['cr-one-4', 'cr-two-7'], ['bs-one-4', 'bs-two-7'], ['tk-one-4', 'tk-two-7'],
+  ['cm-one-4', 'cm-two-7', 'cm-end-9'], ['qt-one-4', 'qt-two-7', 'qt-end-9'], ['ct-one-4', 'ct-two-7'],
+]
+const pem = ['-----BEGIN PRIV' + 'ATE KEY-----', 'QUJD'.repeat(16), 'c2hvcnQ=', '-----END PRIV' + 'ATE KEY-----'].join('\n')
+for (const [name, result, secrets] of [
+  ['a PEM key in a file', { file: { content: `name: x\n${pem}\nafter: y\n` } }, pem.split('\n')],
+  ['a PEM key in a field', { tls: { privateKey: pem } }, pem.split('\n')],
+  ['a Docker Env entry', { Config: { Env: [`DB_PASSWORD=${two.join('\n')}`, 'PATH=/usr/bin'] } }, two],
+  ['a single-quoted value in a file', { file: { content: `DB_PASSWORD='${env.join('\n')}'\nLANG=en\n` } }, env],
+  ['a single-quoted value below PWD', { file: { content: `PWD=/srv/app\nDB_PASSWORD='${pwd.join('\n')}'\nLANG=en\n` } }, pwd],
+  ['a single-quoted value below API_KEY, Windows line endings', { file: { content: `API_KEY=made-up-key-31\r\nDB_PASSWORD='${crlf.join('\r\n')}'\r\nLANG=en\r\n` } }, crlf],
+  ['a single-quoted value below PWD in Bash output', { stdout: `PWD=/srv/app\nDB_PASSWORD='${bash.join('\n')}'\nLANG=en\n`, stderr: '' }, bash],
+  ['a template literal', { file: { content: `const password = \`${tick.join('\n')}\`;\nnext()\n` } }, tick],
+  ['a template literal with a comma', { file: { content: `const password = \`${comma[0]}\n${comma[1]},${comma[2]}\`;\nnext()\n` } }, comma],
+  ['a single-quoted value with a quote in it', { file: { content: `DB_PASSWORD='${quote[0]}\n${quote[1]}'\\''s\n${quote[2]}'\nLANG=en\n` } }, quote],
+  ['a quoted value cut off before its closing quote', { file: { content: `DB_PASSWORD='${cut.join('\n')}\n` } }, cut],
+  ['a single-quoted value in Bash output', { stdout: `db:\n  password: '${yaml.join('\n  ')}'\nnext: line\n`, stderr: '' }, yaml],
+  ['a password field, quoted again in a log', { password: log.join('\n'), log: `got ${log.join('\n')} ok` }, log],
+]) {
+  test(`a secret of several lines stays hidden whole: ${name}`, async () => {
+    const r = await hook(() => result).call({ tool: 'Read', file_path: 'synthetic.json' })
+    assert.equal(r.deny, undefined, r.deny)
+    for (const s of secrets) assert.ok(!JSON.stringify(r).includes(s), JSON.stringify(r))
+  })
+}
+
+// Quotes inside a value that do not end it, and Python's triple ones.
+for (const [name, id, quoted] of [
+  ["'\\\\'' before a space", 'sa', (a, b) => `'${a}\nit'\\'' x\n${b}'`],
+  ["'\\\\'' before a comma", 'sb', (a, b) => `'${a}\nit'\\'', x\n${b}'`],
+  ["'\\\\'' before a line break", 'sc', (a, b) => `'${a}'\\''\n${b}'`],
+  [`'"'"' before a space`, 'sd', (a, b) => `'${a}\nit'"'"' x\n${b}'`],
+  ["'' before a space", 'se', (a, b) => `'${a}\nit'' x\n${b}'`],
+  ['""" with the value on the next line', 'sf', (a, b) => `"""\n${a}\n${b}\n"""`],
+  ["''' with the value on the next line", 'sg', (a, b) => `'''\n${a}\n${b}\n'''`],
+  ['""" before punctuation', 'sh', (a, b) => `"""-${a}\n"x" ${b}"""`],
+]) {
+  test(`a quoted value of several lines is hidden to its real end: ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `PWD=/srv/app\nDB_PASSWORD=${quoted(a, b)}\nLANG=en\n`
+    const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.stdout
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.ok(shown.endsWith('\nLANG=en\n'), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
+// A template literal with something between the `=` and its backtick.
+for (const [name, id, literal] of [
+  ['after ||', 'ta', (v) => `process.env.PW || \`${v}\``],
+  ['with a tag', 'tb', (v) => `String.raw\`${v}\``],
+  ['with a tag, the value on the next line', 'tc', (v) => `dedent\`\n${v}\n\``],
+  ['in a call', 'td', (v) => `trim(\`${v}\`)`],
+  ['in a call, on its own line', 'te', (v) => `trim(\n  \`${v}\`\n)`],
+  ['after another template literal', 'tf', (v) => `\`\` || \`${v}\``],
+]) {
+  test(`a template literal of several lines is hidden whole: ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `const password = ${literal(`${a}\n${b}`)};\nnext()\n`
+    const r = await hook(() => ({ file: { content: text } })).call({ tool: 'Read', file_path: 'x.ts' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.file.content
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.ok(shown.endsWith(';\nnext()\n'), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
+// A lone backtick must not pair with one of the value's and leave the rest showing.
+for (const [name, id, line] of [
+  ['a single-quoted value with a backtick in it', 'ua', (a, b) => `DB_PASSWORD='${a}\`x\n${b}'`],
+  ['a template literal after =', 'ub', (a, b) => `DB_PASSWORD=\`${a}\n${b}\``],
+  ['a template literal starting on the next line', 'uc', (a, b) => `DB_PASSWORD=\`\n${a}\n${b}\n\``],
+  ['a template literal after ||', 'ud', (a, b) => `DB_PASSWORD=x || \`${a}\n${b}\``],
+]) {
+  test(`a lone backtick above does not uncover ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `PWD=/srv/app\nMSG=don\`t stop\n${line(a, b)}\nlast ${id}\n`
+    const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.stdout
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
+// Quotes around the value that pair up wrongly.
+for (const [name, id, lines] of [
+  ['lone backticks above and below', 'va', (a, b) => `MSG=don\`t stop\nDB_PASSWORD=x || dedent\`\n${a}\n${b}\n\`\nNOTE=it\` on`],
+  ['a lone backtick above, the match ending inside the value', 'vb', (a, b) => `MSG=don\`t stop\nDB_PASSWORD=x || dedent\`\n${a}\n${b}\n, z\``],
+  ['a quoted value in inline code above', 'vc', (a, b) => `Set \`MODE='x'\` first\nDB_PASSWORD='\n${a}\n${b}\n'`],
+]) {
+  test(`a value of several lines stays hidden with ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `PWD=/srv/app\n${lines(a, b)}\nlast ${id}\n`
+    const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.stdout
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
+test('a value of several lines stays hidden with a lone backtick on its first line, at the end of the output', async () => {
+  const [a, b] = ['vd-one-4', 'vd-two-7']
+  const text = `PWD=/srv/app\nDB_PASSWORD=don\`t || dedent\`\n${a}\n${b}\n\``
+  const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+  assert.equal(r.deny, undefined, r.deny)
+  const shown = r.result.stdout
+  assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+  assert.equal(restore(shown), text)
+})
+
+test('Markdown code below a match stays visible', async () => {
+  const rest = '\nRun `make` first\n```sh\nmake all\n```\nlast line\n'
+  const r = await hook(() => ({ file: { content: `PWD=/srv/app${rest}` } })).call({ tool: 'Read', file_path: 'x.md' })
+  assert.equal(r.deny, undefined, r.deny)
+  assert.equal(tagged(r.result.file.content), `PWD=${T}${rest}`)
+})
+
+test('only the quoted value of several lines is hidden, not the lines around it', async () => {
+  const text = `PWD=/srv/app\nMSG=don't\nMODE='fast'\nDB_PASSWORD='${['ar-one-4', 'ar-two-7'].join('\n')}'\nLANG=en\n`
+  const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'env' })
+  assert.equal(r.deny, undefined, r.deny)
+  assert.equal(tagged(r.result.stdout), `PWD=${T}\nMSG=don't\nMODE='fast'\nDB_PASSWORD='${T}'\nLANG=en\n`)
+  assert.equal(restore(r.result.stdout), text)
 })
