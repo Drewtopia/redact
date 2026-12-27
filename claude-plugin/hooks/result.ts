@@ -47,17 +47,20 @@ export function walk(value: unknown, fn: (s: string) => string, st: WalkState, d
   return out
 }
 
-// Each value in quotes after `=` or `:` that crosses a line break and touches
-// raw[from, to), without its quotes. A rule that stops at the line break misses
-// the rest of one. One with no closing quote (cut-off output) ends at `to`.
+// Each value in quotes after `=` or `:`, or in backticks anywhere, that crosses
+// a line break and touches raw[from, to), without its quotes. A rule that stops
+// at the line break misses the rest of one. One with no closing quote (cut-off
+// output) ends at `to`.
 function quotedLines(raw: string, from: number, to: number): { start: number; end: number }[] {
   const out: { start: number; end: number }[] = []
   // `$'…'` is a shell string, `f'…'` or `rb'…'` a Python one.
-  const opener = /[=:]>?\s*(?:\$|[bfru]{1,2})?("""|'''|["'`])/gi
+  // Code can stand before a template literal (`= x || `, a tag, a call), so its
+  // backtick needs no `=` or `:`. A Markdown fence's three are not one.
+  const opener = /[=:]>?\s*(?:\$|[bfru]{1,2})?("""|'''|["'`])|(?<!`)(`)(?!``)/gi
   opener.lastIndex = raw.lastIndexOf('\n', from - 1) + 1
   for (let m = opener.exec(raw); m && opener.lastIndex <= to; m = opener.exec(raw)) {
     const start = opener.lastIndex
-    const q = m[1]!
+    const q = (m[1] ?? m[2])!
     // Quotes that do not end the value match first, as longer pieces: `\'`,
     // `'\''`, `'"'"'` and `''`. Nor does one the value goes on right after.
     const closer = new RegExp(q.length === 3 ? `\\\\[^]|${q}` : `\\\\[^]|${q}\\\\.${q}|${q}"'"${q}|${q}${q}|${q}(?![\\w\\\\$"'\`])`, 'g')
@@ -66,7 +69,7 @@ function quotedLines(raw: string, from: number, to: number): { start: number; en
     while (c && c[0] !== q) c = closer.exec(raw)
     const end = c?.index ?? to
     if (end > from && /[\r\n]/.test(raw.slice(start, end))) out.push({ start: Math.max(start, from), end })
-    opener.lastIndex = Math.max(start, end)
+    opener.lastIndex = c ? c.index + q.length : Math.max(start, end)
   }
   return out
 }

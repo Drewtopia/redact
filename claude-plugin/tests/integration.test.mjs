@@ -633,6 +633,34 @@ for (const [name, id, quoted] of [
   })
 }
 
+// A template literal with something between the `=` and its backtick.
+for (const [name, id, literal] of [
+  ['after ||', 'ta', (v) => `process.env.PW || \`${v}\``],
+  ['with a tag', 'tb', (v) => `String.raw\`${v}\``],
+  ['with a tag, the value on the next line', 'tc', (v) => `dedent\`\n${v}\n\``],
+  ['in a call', 'td', (v) => `trim(\`${v}\`)`],
+  ['in a call, on its own line', 'te', (v) => `trim(\n  \`${v}\`\n)`],
+  ['after another template literal', 'tf', (v) => `\`\` || \`${v}\``],
+]) {
+  test(`a template literal of several lines is hidden whole: ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `const password = ${literal(`${a}\n${b}`)};\nnext()\n`
+    const r = await hook(() => ({ file: { content: text } })).call({ tool: 'Read', file_path: 'x.ts' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.file.content
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.ok(shown.endsWith(';\nnext()\n'), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
+test('Markdown code below a match stays visible', async () => {
+  const rest = '\nRun `make` first\n```sh\nmake all\n```\nlast line\n'
+  const r = await hook(() => ({ file: { content: `PWD=/srv/app${rest}` } })).call({ tool: 'Read', file_path: 'x.md' })
+  assert.equal(r.deny, undefined, r.deny)
+  assert.equal(tagged(r.result.file.content), `PWD=${T}${rest}`)
+})
+
 test('only the quoted value of several lines is hidden, not the lines around it', async () => {
   const text = `PWD=/srv/app\nMSG=don't\nMODE='fast'\nDB_PASSWORD='${['ar-one-4', 'ar-two-7'].join('\n')}'\nLANG=en\n`
   const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'env' })
