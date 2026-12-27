@@ -221,11 +221,17 @@ fn without_line_prefixes(text: &str) -> Option<View> {
             r"(?m)^(?:(",
             r"[ +-]?[+-]",       // git diff, and a merge's two columns
             r"|[ ]*[0-9]+[\t→]", // cat -n
-            // grep -n, its context lines, a revision (git grep) and a column.
-            r"|(?:(?:[^\n:=]+:)?[^\n:=]+[:-])?[0-9]+[:-](?:[0-9]+[:-])?",
-            r"|[^\s:=]*[./][^\s:=]*:", // grep over several files
+            // grep -n and its context lines, with a column. The shortest that fits:
+            // a longer one could take `password: Zq8v-42-` for a file name.
+            r"|[0-9]+[:-](?:[0-9]+[:-])?",
+            r"|[^\n:=]+?[:-][0-9]+[:-](?:[0-9]+[:-])?",
+            r"|[^\s:=]+:[^\n:=]+?:[0-9]+:(?:[0-9]+:)?", // git grep -n, in a revision
+            // grep over several files. A revision's path has no leading slash, so
+            // `postgres://app:` is not one.
+            r"|[^\s:=]+:(?:\.|[^\s:=/][^\s:=]*[./])[^\s:=]*:",
+            r"|[^\s:=]*[./][^\s:=]*:",
             // Any other file name, when an assignment follows it.
-            r")|([^\n:=]+:)(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=)",
+            r")|((?:[^\s:=]+:)?[^\s:=/][^\n:=]*:)(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=)",
         ))
         .unwrap()
     });
@@ -820,6 +826,8 @@ mod tests {
                 "     3\t",
                 "3→",
                 "Makefile:3:",
+                "HEAD:src/.env:",
+                "config/app.yml-3-",
                 "my app/.env:3:",
                 "HEAD~1:my app/.env:3:",
                 ".env:3:1:",
@@ -834,9 +842,14 @@ mod tests {
             }
             if line.ends_with('=') {
                 let out = azure(&format!(
-                    "Makefile:{line}{PASS}\nmy app:export {line}{PASS}"
+                    "Makefile:{line}{PASS}\nmy app:export {line}{PASS}\nHEAD:my app:{line}{PASS}"
                 ));
                 assert!(!out.contains(PASS), "{line} after a bare name: {out}");
+            }
+            // A value that looks like the end of a prefix is still found.
+            for prefix in ["config/app.yml-3-", ".env:3:", "HEAD:my app/.env:3:"] {
+                let out = azure(&format!("{prefix}{line}Zq8v-42-{PASS}\n"));
+                assert!(!out.contains(PASS), "{prefix}{line} still shows: {out}");
             }
             let diff = format!("@@ -1,2 +1,2 @@\n {line}{PASS}\n+MODE=new\n");
             assert!(!azure(&diff).contains(PASS), "diff context: {diff}");
