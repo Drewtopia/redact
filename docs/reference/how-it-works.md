@@ -7,7 +7,7 @@
    - A rule with `within` runs only inside the JSON objects whose own fields match it.
    - A found value is left alone when it matches the rule's `except`, fails its `check`, or is on an `allow` list. The `check` is Luhn for cards and mod-97 for IBANs.
    - After each find, the rule looks again from the end of the hidden part, so it finds both of two values one space apart.
-   - The rules run again on the text without its terminal colours, and without what `git diff`, `grep`, and `cat -n` put before each line, when it has any. So `+DB_PASSWORD=…` and `.env:3:DB_PASSWORD=…` are found like `DB_PASSWORD=…`. This only adds finds. Some `grep` output without `-n` [is missed](./limits#what-it-misses).
+   - The rules run again on the text without its terminal colours, and without what `git diff`, `grep`, and `cat -n` put before each line, when it has any. So `+DB_PASSWORD=…` and `.env:3:DB_PASSWORD=…` are found like `DB_PASSWORD=…`. This only adds finds.
 3. Collect what each rule found. Values a rule marks as remembered join the word list.
 4. Find every word, remembered value, and listed value in one pass with [Aho-Corasick](https://docs.rs/aho-corasick). Matches are whole words in any case, and allowed values are skipped.
 5. Where finds overlap, join them into one span that covers every byte any of them found. The earliest find gives the span its label. If two start together, the longer one does.

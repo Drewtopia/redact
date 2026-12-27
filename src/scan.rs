@@ -213,36 +213,41 @@ fn without_colours(text: &str) -> Option<View> {
 
 /// Without what `git diff`, `grep` and `cat -n` put before each line, so a rule
 /// for the start of a line finds `+DB_PASSWORD=…` and `.env:3:DB_PASSWORD=…`.
-fn without_line_prefixes(text: &str) -> Option<View> {
-    static RE: OnceLock<Regex> = OnceLock::new();
+///
+/// Where a grep prefix ends is a guess: `a-1-b.yml-3-password: x-42-y` holds
+/// three. So there is a view with the shortest one cut and, when that differs,
+/// one cut to the first `NAME=` or `name: ` after a `:` or a line number.
+fn without_line_prefixes(text: &str) -> Vec<View> {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
     static HUNK: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(concat!(
-            r"(?m)^(?:(",
-            r"[ +-]?[+-]",       // git diff, and a merge's two columns
-            r"|[ ]*[0-9]+[\t→]", // cat -n
-            // grep -n and its context lines, with a column. The shortest that fits:
-            // a longer one could take `password: Zq8v-42-` for a file name.
-            r"|[0-9]+[:-](?:[0-9]+[:-])?",
-            r"|[^\n:=]+?[:-][0-9]+[:-](?:[0-9]+[:-])?",
-            r"|[^\s:=]+:[^\n:=]+?:[0-9]+:(?:[0-9]+:)?", // git grep -n, in a revision
-            // grep over several files. A revision's path has no leading slash, so
-            // `postgres://app:` is not one.
-            r"|[^\s:=]+:(?:\.|[^\s:=/][^\s:=]*[./])[^\s:=]*:",
-            r"|[^\s:=]*[./][^\s:=]*:",
-            // Any other file name, when an assignment follows it.
-            r")|((?:[^\s:=]+:)?[^\s:=/][^\n:=]*:)(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=)",
-        ))
-        .unwrap()
+    let [shortest, to_name] = RE.get_or_init(|| {
+        [
+            concat!(
+                r"(?m)^(",
+                r"[ +-]?[+-]",       // git diff, and a merge's two columns
+                r"|[ ]*[0-9]+[\t→]", // cat -n
+                // grep -n and its context lines, with a column.
+                r"|[0-9]+[:-](?:[0-9]+[:-])?",
+                r"|[^\n:=]+?[:-][0-9]+[:-](?:[0-9]+[:-])?",
+                r"|[^\s:=]+:[^\n:=]+?:[0-9]+:(?:[0-9]+:)?", // git grep -n, in a revision
+                // grep over several files. A revision's path has no leading slash,
+                // so `postgres://app:` is not one.
+                r"|[^\s:=]+:(?:\.|[^\s:=/][^\s:=]*[./])[^\s:=]*:",
+                r"|[^\s:=]*[./][^\s:=]*:",
+                r")",
+            ),
+            // The name holds no `3-`: in `27-dump.env-3-KEY=` that ends a file name.
+            concat!(
+                r"(?m)^([^\n=]*?(?::|[0-9]-))[ \t-]*(?:export[ \t]+)?",
+                r#"["']?[A-Za-z_](?:[A-Za-z_.-]|[0-9]+[A-Za-z_.])*[0-9]*["']?[ \t]*(?:=|:[ \t])"#,
+            ),
+        ]
+        .map(|re| Regex::new(re).unwrap())
     });
     let hunk = HUNK.get_or_init(|| Regex::new(r"(?m)^@@+ ").unwrap());
-    let mut cut: Vec<(usize, usize)> = re
-        .captures_iter(text)
-        .filter_map(|c| c.get(1).or(c.get(2)))
-        .map(|m| (m.start(), m.end()))
-        .collect();
     // An unchanged line in a diff starts with a space, or in a merge's diff with
     // one per parent: `@@@ ` for two. Elsewhere those spaces are the text's own.
+    let mut marks: Vec<(usize, usize)> = Vec::new();
     if let Some(first) = hunk.find(text) {
         let mut columns = first.len() - 2;
         let mut start = 0;
@@ -250,21 +255,36 @@ fn without_line_prefixes(text: &str) -> Option<View> {
             if let Some(m) = hunk.find(line) {
                 columns = m.len() - 2;
             }
-            let marks = line.bytes().take(columns);
-            let n = marks.take_while(|b| b" +-".contains(b)).count();
+            let signs = line.bytes().take(columns);
+            let n = signs.take_while(|b| b" +-".contains(b)).count();
             if n > 0 {
-                cut.push((start, start + n));
+                marks.push((start, start + n));
             }
             start += line.len();
         }
+    }
+    let cuts = |re: &Regex| {
+        let mut cut: Vec<(usize, usize)> = re
+            .captures_iter(text)
+            .filter_map(|c| c.get(1))
+            .map(|m| (m.start(), m.end()))
+            .chain(marks.iter().copied())
+            .collect();
         cut.sort_unstable();
         cut.dedup_by(|b, a| {
             let same = b.0 < a.1;
             a.1 = if same { a.1.max(b.1) } else { a.1 };
             same
         });
-    }
-    View::without(text, cut.into_iter())
+        cut
+    };
+    let (short, named) = (cuts(shortest), cuts(to_name));
+    let named = (named != short).then_some(named);
+    [Some(short), named]
+        .into_iter()
+        .flatten()
+        .filter_map(|cut| View::without(text, cut.into_iter()))
+        .collect()
 }
 
 /// Every part of the text to hide. The rules run on the text as it is, and
@@ -282,7 +302,7 @@ pub fn scan(text: &str, loaded: &Loaded) -> Result<Vec<Span>, String> {
         spans.extend(found);
     }
     let coloured = plain.as_ref();
-    if let Some(bare) = without_line_prefixes(coloured.map_or(text, |p| &p.text)) {
+    for bare in without_line_prefixes(coloured.map_or(text, |p| &p.text)) {
         let mut found = rule_hits(&bare.text, loaded, &mut words, &mut remembered);
         bare.to_original(&mut found);
         if let Some(plain) = coloured {
@@ -712,20 +732,24 @@ mod tests {
     /// The built-in packs' output, with each tag's random hex shown as `…`: a
     /// random tag such as `[ID-a17946f0]` must not read as a leaked `7946`.
     fn azure(text: &str) -> String {
-        let loaded = pack::load(&pack::Options {
-            files: vec![],
-            builtin: true,
-            user: false,
-            config: None,
-            env_files: vec![],
-            command: None,
-            cwd: None,
-            host: None,
-        })
-        .unwrap();
+        // Loaded once: compiling every rule takes most of a test's time.
+        static LOADED: OnceLock<pack::Loaded> = OnceLock::new();
+        let loaded = LOADED.get_or_init(|| {
+            pack::load(&pack::Options {
+                files: vec![],
+                builtin: true,
+                user: false,
+                config: None,
+                env_files: vec![],
+                command: None,
+                cwd: None,
+                host: None,
+            })
+            .unwrap()
+        });
         let out = mask(
             text,
-            &scan(text, &loaded).unwrap(),
+            &scan(text, loaded).unwrap(),
             &mut Tagger::new(None).unwrap(),
         );
         blank_tags(&out)
@@ -832,6 +856,10 @@ mod tests {
                 "3→",
                 "Makefile:3:",
                 "HEAD:src/.env:",
+                "backup-2026-10-app.env:3:",
+                "2026-12-27-dump.env:3:",
+                "2026-12-27-dump.env-3-",
+                "/srv/app-1-2/.env:3:1:",
                 "config/app.yml-3-",
                 "my app/.env:3:",
                 "HEAD~1:my app/.env:3:",
@@ -847,7 +875,7 @@ mod tests {
             }
             if line.ends_with('=') {
                 let out = azure(&format!(
-                    "Makefile:{line}{PASS}\nmy app:export {line}{PASS}\nHEAD:my app:{line}{PASS}"
+                    "Makefile:{line}{PASS}\nmy app:export {line}{PASS}\nHEAD:my app:{line}{PASS}\n/srv/my app/.env:{line}{PASS}"
                 ));
                 assert!(!out.contains(PASS), "{line} after a bare name: {out}");
             }
@@ -875,8 +903,21 @@ mod tests {
             "DB_PASSWORD = ",
             "db-password=",
             "db.password=",
+            "db_password: ",
+            "  client-secret: ",
+            "- password: ",
+            "\"db-password\": ",
         ] {
-            for prefix in ["Makefile:", "my file.env:", "my file.env:3:"] {
+            for prefix in [
+                "Makefile:",
+                "my file.env:",
+                "my file.env:3:",
+                "HEAD:config.toml:",
+                "origin/main:config/app.yml:",
+                "2026-12-27-dump.yml:",
+                "HEAD:src-.yml-3-",
+                "v1.2:src/2026a-app-3-",
+            ] {
                 let out = azure(&format!("{prefix}{line}{PASS}\n"));
                 assert!(!out.contains(PASS), "{prefix}{line} still shows: {out}");
             }
