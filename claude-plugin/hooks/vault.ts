@@ -2,8 +2,9 @@
 // the redact binary finds what to hide (`redact scan --json`), this file swaps
 // each part for a placeholder and remembers it, so a tool can get it back.
 //
-// The map lives in module memory, so a reload of the mod forgets it: a
-// placeholder minted before the reload stays a placeholder from then on.
+// The map lives in module memory, never on disk, so a resumed session or a
+// reload of the mod starts without it. The placeholders the conversation
+// already holds are then `lost`: known by name, with no value to put back.
 
 // The binary's own shape, `[LABEL-1a2b3c4d]`, so a placeholder reads the same
 // whether redact ran in a pipe or here.
@@ -14,6 +15,18 @@ const LITERAL = 'LITERAL'
 
 const byValue = new Map<string, string>()
 const byTag = new Map<string, string>()
+const seenEarlier = new Set<string>()
+
+// Notes every placeholder in `text`, the conversation from before this
+// process held any value.
+export function noteEarlier(text: string): void {
+  for (const t of text.match(TAG) ?? []) seenEarlier.add(t)
+}
+
+const isLost = (tag: string): boolean => seenEarlier.has(tag) && !byTag.has(tag)
+
+// The placeholders in `text` whose value was lost.
+export const lostIn = (text: string): string[] => (text.match(TAG) ?? []).filter(isLost)
 
 // Texts are joined into one stdin, so a tool result costs one process. A
 // rule cannot match across NUL plus two newlines; a span that does anyway is
@@ -39,7 +52,7 @@ export function mint(label: string, raw: string, tags: Set<string>): string {
   let tag = byValue.get(value)
   if (!tag) {
     do tag = `[${label}-${hex8()}]`
-    while (byTag.has(tag))
+    while (byTag.has(tag) || seenEarlier.has(tag))
     byValue.set(value, tag)
     byTag.set(tag, value)
   }
@@ -61,6 +74,10 @@ export function restore(text: string, onValue?: (v: string) => void): string {
 
 export const isLiteral = (tag: string): boolean => /^\[LITERAL-[0-9a-f]{8}\]$/.test(tag)
 
+// Puts back only the placeholder text a LITERAL escapes, never a value: for a
+// call that must not get one, but would otherwise save the LITERAL tag itself.
+export const restoreLiterals = (text: string): string => text.replace(TAG, (t) => (isLiteral(t) ? (byTag.get(t) ?? t) : t))
+
 // The real value behind each live placeholder in `text`, with its placeholder.
 // With `literals`, also each LITERAL tag with the placeholder text it escapes.
 export function valuesIn(text: string, { literals = false } = {}): Map<string, string> {
@@ -72,9 +89,11 @@ export function valuesIn(text: string, { literals = false } = {}): Map<string, s
   return out
 }
 
+// A lost placeholder found in a file is that file's own text, so it is escaped
+// too: Claude can then edit it, while the lost one itself stays refused.
 function escapeLiteralTags(text: string, tags: Set<string>): string {
-  if (byTag.size === 0 || !text.includes('[')) return text
-  return text.replace(TAG, (t) => (byTag.has(t) && !isLiteral(t) ? mint(LITERAL, t, tags) : t))
+  if (!text.includes('[')) return text
+  return text.replace(TAG, (t) => ((byTag.has(t) && !isLiteral(t)) || isLost(t) ? mint(LITERAL, t, tags) : t))
 }
 
 // Hides values already hidden once wherever they turn up again, bare, where

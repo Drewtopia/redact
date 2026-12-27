@@ -526,7 +526,7 @@ test('a prompt typed in a session whose folder is gone is scanned by the real bi
   }, { binary, notify: false })
   const cwds = []
   const api = {
-    session: { cwd: async () => gone },
+    session: { cwd: async () => gone, id: async () => undefined },
     fs: { exists: async (path) => existsSync(path) },
     process: {
       async run(argv, init) {

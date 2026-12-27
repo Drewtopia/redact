@@ -405,3 +405,89 @@ test('output the mod cannot read withholds without the PATH hint', async ($, on)
   expect(r.deny).toContain('unknown shape')
   expect(r.deny).not.toContain('PATH')
 })
+
+// A resumed session: the conversation holds placeholders an earlier process
+// made, and this one has no value for them.
+function resumed(on: any, rows: unknown[], api: unknown[] = []) {
+  on('session.messages', (_$: unknown, e: any) => ({ value: e.as === 'api' ? api : rows }))
+  on('session.start', (_$: unknown, e: any) => ({ cwd: e.cwd }))
+}
+const startSession = ($: any) => $.session.start({ cwd: '/work', surface: null, isInteractive: false })
+const readRow = (text: string) => ({ role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 't1', text, isError: false, result: { file: { content: text } } }] })
+
+test('a placeholder from before a resume is refused, and reading the source again works', async ($, on) => {
+  const seen = tools(on, (e) => (e.tool === 'Read' ? `TOKEN=${TOKEN}\n` : 'ok'))
+  resumed(on, [readRow('TOKEN=[SECRET-e69d3327]')], [{ role: 'user', content: [{ type: 'text', text: 'by [PERSON-0a1b2c3d]' }] }])
+  await startSession($)
+
+  for (const input of [
+    { tool: 'Write', file_path: 'app.toml', content: 'TOKEN=[SECRET-e69d3327]\n' },
+    { tool: 'Edit', file_path: 'app.toml', old_string: 'x', new_string: '[PERSON-0a1b2c3d]' },
+    { tool: 'Bash', command: 'echo [SECRET-e69d3327] > app.toml' },
+    { tool: 'mcp__app__save', nested: [{ text: '[SECRET-e69d3327]' }] },
+  ]) {
+    const r = await call($, input)
+    expect(r.deny ?? '').toContain('again')
+    expect(r.deny ?? '').not.toContain('e69d3327')
+  }
+  expect(seen).toHaveLength(0)
+
+  const fresh = String((await call($, { tool: 'Read', file_path: 'app.toml' })).result)
+  await call($, { tool: 'Write', file_path: 'app.toml', content: fresh })
+  expect(seen.at(-1).content).toBe(`TOKEN=${TOKEN}\n`)
+})
+
+test('after a resume, placeholder text that is file content is still written as it is', async ($, on) => {
+  const doc = 'A value reads `[SECRET-aaaa1111]` once hidden.'
+  const seen = tools(on, (e) => (e.tool === 'Read' ? doc : 'ok'))
+  resumed(on, [readRow(doc)])
+  await startSession($)
+
+  // One the earlier conversation never held is plain text.
+  await call($, { tool: 'Write', file_path: 'a.md', content: 'like [SECRET-bbbb2222]' })
+  expect(seen.at(-1).content).toBe('like [SECRET-bbbb2222]')
+  // One it held could be either, until the file is read again.
+  expect((await call($, { tool: 'Write', file_path: 'a.md', content: doc })).deny ?? '').toContain('again')
+  const shown = String((await call($, { tool: 'Read', file_path: 'a.md' })).result)
+  await call($, { tool: 'Edit', file_path: 'a.md', old_string: shown, new_string: `${shown} Yes.` })
+  expect(seen.at(-1).old_string).toBe(doc)
+  expect(seen.at(-1).new_string).toBe(`${doc} Yes.`)
+})
+
+test('after a resume, placeholder text read from a file goes into a commit or an MCP call as it is', async ($, on) => {
+  const doc = 'A value reads `[SECRET-dddd4444]` once hidden.'
+  const seen = tools(on, (e) => (e.tool === 'Read' ? doc : 'ok'))
+  resumed(on, [readRow(doc)])
+  await startSession($)
+
+  const shown = String((await call($, { tool: 'Read', file_path: 'a.md' })).result)
+  expect(shown).toContain('[LITERAL-')
+  await call($, { tool: 'Bash', command: `git commit -m '${shown}'` })
+  expect(seen.at(-1).command).toBe(`git commit -m '${doc}'`)
+  await call($, { tool: 'mcp__app__save', nested: [{ text: shown }] })
+  expect(seen.at(-1).nested[0].text).toBe(doc)
+})
+
+test('a conversation resumed inside a running session is read too', async ($, on) => {
+  const seen = tools(on, () => 'ok')
+  const rows: unknown[] = []
+  let id = 'first'
+  resumed(on, rows)
+  on('session.id', () => ({ value: id }))
+  on('prompt.submit', (_$: unknown, e: any) => ({ text: e.text }))
+  await startSession($)
+  id = 'earlier'
+  rows.push(readRow('TOKEN=[SECRET-cccc3333]'))
+  await submit($, 'go on')
+  expect((await call($, { tool: 'Write', file_path: 'a', content: '[SECRET-cccc3333]' })).deny ?? '').toContain('again')
+  expect(seen).toHaveLength(0)
+})
+
+test('an earlier conversation that cannot be read gets a toast', async ($, on) => {
+  const toasts: string[] = []
+  fakeRedact(on, 'SECRET', undefined, toasts)
+  on('session.start', (_$: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.messages', () => ({ deny: 'no transcript' }))
+  await startSession($)
+  expect(toasts.join('\n')).toContain('earlier placeholder')
+})
