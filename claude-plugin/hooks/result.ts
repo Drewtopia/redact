@@ -53,23 +53,31 @@ export function walk(value: unknown, fn: (s: string) => string, st: WalkState, d
 // output) ends at `to`.
 function quotedLines(raw: string, from: number, to: number): { start: number; end: number }[] {
   const out: { start: number; end: number }[] = []
+  // Two passes, so a lone backtick cannot swallow the quote that opens a value.
   // `$'…'` is a shell string, `f'…'` or `rb'…'` a Python one.
+  const named = /[=:]>?\s*(?:\$|[bfru]{1,2})?("""|'''|["'`])/gi
   // Code can stand before a template literal (`= x || `, a tag, a call), so its
   // backtick needs no `=` or `:`. A Markdown fence's three are not one.
-  const opener = /[=:]>?\s*(?:\$|[bfru]{1,2})?("""|'''|["'`])|(?<!`)(`)(?!``)/gi
-  opener.lastIndex = raw.lastIndexOf('\n', from - 1) + 1
-  for (let m = opener.exec(raw); m && opener.lastIndex <= to; m = opener.exec(raw)) {
-    const start = opener.lastIndex
-    const q = (m[1] ?? m[2])!
-    // Quotes that do not end the value match first, as longer pieces: `\'`,
-    // `'\''`, `'"'"'` and `''`. Nor does one the value goes on right after.
-    const closer = new RegExp(q.length === 3 ? `\\\\[^]|${q}` : `\\\\[^]|${q}\\\\.${q}|${q}"'"${q}|${q}${q}|${q}(?![\\w\\\\$"'\`])`, 'g')
-    closer.lastIndex = start
-    let c = closer.exec(raw)
-    while (c && c[0] !== q) c = closer.exec(raw)
-    const end = c?.index ?? to
-    if (end > from && /[\r\n]/.test(raw.slice(start, end))) out.push({ start: Math.max(start, from), end })
-    opener.lastIndex = c ? c.index + q.length : Math.max(start, end)
+  const bare = /(?<!`)(`)(?!``)/g
+  for (const opener of [named, bare]) {
+    opener.lastIndex = raw.lastIndexOf('\n', from - 1) + 1
+    let first: number | undefined
+    for (let m = opener.exec(raw); m && opener.lastIndex <= to; m = opener.exec(raw)) {
+      let start = opener.lastIndex
+      first ??= start
+      const q = m[1]!
+      // Quotes that do not end the value match first, as longer pieces: `\'`,
+      // `'\''`, `'"'"'` and `''`. Nor does one the value goes on right after.
+      const closer = new RegExp(q.length === 3 ? `\\\\[^]|${q}` : `\\\\[^]|${q}\\\\.${q}|${q}"'"${q}|${q}${q}|${q}(?![\\w\\\\$"'\`])`, 'g')
+      closer.lastIndex = start
+      let c = closer.exec(raw)
+      while (c && c[0] !== q) c = closer.exec(raw)
+      const end = c?.index ?? to
+      opener.lastIndex = c && opener === bare ? end + 1 : Math.max(start, end)
+      // With a backtick left over, any of the pairs before it can be wrong.
+      if (!c && opener === bare) start = first
+      if (end > from && /[\r\n]/.test(raw.slice(start, end))) out.push({ start: Math.max(start, from), end })
+    }
   }
   return out
 }

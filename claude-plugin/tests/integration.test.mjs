@@ -654,6 +654,24 @@ for (const [name, id, literal] of [
   })
 }
 
+// A lone backtick must not pair with one of the value's and leave the rest showing.
+for (const [name, id, line] of [
+  ['a single-quoted value with a backtick in it', 'ua', (a, b) => `DB_PASSWORD='${a}\`x\n${b}'`],
+  ['a template literal after =', 'ub', (a, b) => `DB_PASSWORD=\`${a}\n${b}\``],
+  ['a template literal starting on the next line', 'uc', (a, b) => `DB_PASSWORD=\`\n${a}\n${b}\n\``],
+  ['a template literal after ||', 'ud', (a, b) => `DB_PASSWORD=x || \`${a}\n${b}\``],
+]) {
+  test(`a lone backtick above does not uncover ${name}`, async () => {
+    const [a, b] = [`${id}-one-4`, `${id}-two-7`]
+    const text = `PWD=/srv/app\nMSG=don\`t stop\n${line(a, b)}\nlast ${id}\n`
+    const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'cat x' })
+    assert.equal(r.deny, undefined, r.deny)
+    const shown = r.result.stdout
+    assert.ok(!shown.includes(a) && !shown.includes(b), shown)
+    assert.equal(restore(shown), text)
+  })
+}
+
 test('Markdown code below a match stays visible', async () => {
   const rest = '\nRun `make` first\n```sh\nmake all\n```\nlast line\n'
   const r = await hook(() => ({ file: { content: `PWD=/srv/app${rest}` } })).call({ tool: 'Read', file_path: 'x.md' })
