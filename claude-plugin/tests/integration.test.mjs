@@ -580,15 +580,26 @@ for (const [name, text, shown] of [
   })
 }
 
-// Its own values for each case: one hidden once is hidden on sight later.
-const halves = (id) => [`first-${id}`, `second-${id}`]
-const [two, env, yaml, log] = ['docker', 'dotenv', 'yamlval', 'logged'].map(halves)
+// Its own values for each case, sharing no run of 6 characters with any other
+// test's: one hidden once, or a piece of one, is hidden on sight later.
+const [two, env, yaml, log, pwd, crlf, bash, tick, comma, quote, cut] = [
+  ['dk-one-4', 'dk-two-7'], ['ev1x', 'ev2y'], ['ym-one-4', 'ym-two-7'], ['lg-one-4', 'lg-two-7'],
+  ['pd-one-4', 'pd-two-7'], ['cr-one-4', 'cr-two-7'], ['bs-one-4', 'bs-two-7'], ['tk-one-4', 'tk-two-7'],
+  ['cm-one-4', 'cm-two-7', 'cm-end-9'], ['qt-one-4', 'qt-two-7', 'qt-end-9'], ['ct-one-4', 'ct-two-7'],
+]
 const pem = ['-----BEGIN PRIV' + 'ATE KEY-----', 'QUJD'.repeat(16), 'c2hvcnQ=', '-----END PRIV' + 'ATE KEY-----'].join('\n')
 for (const [name, result, secrets] of [
   ['a PEM key in a file', { file: { content: `name: x\n${pem}\nafter: y\n` } }, pem.split('\n')],
   ['a PEM key in a field', { tls: { privateKey: pem } }, pem.split('\n')],
   ['a Docker Env entry', { Config: { Env: [`DB_PASSWORD=${two.join('\n')}`, 'PATH=/usr/bin'] } }, two],
-  ['a single-quoted value in a file', { file: { content: `A=1\nDB_PASSWORD='${env.join('\n')}'\nLANG=en\n` } }, env],
+  ['a single-quoted value in a file', { file: { content: `DB_PASSWORD='${env.join('\n')}'\nLANG=en\n` } }, env],
+  ['a single-quoted value below PWD', { file: { content: `PWD=/srv/app\nDB_PASSWORD='${pwd.join('\n')}'\nLANG=en\n` } }, pwd],
+  ['a single-quoted value below API_KEY, Windows line endings', { file: { content: `API_KEY=made-up-key-31\r\nDB_PASSWORD='${crlf.join('\r\n')}'\r\nLANG=en\r\n` } }, crlf],
+  ['a single-quoted value below PWD in Bash output', { stdout: `PWD=/srv/app\nDB_PASSWORD='${bash.join('\n')}'\nLANG=en\n`, stderr: '' }, bash],
+  ['a template literal', { file: { content: `const password = \`${tick.join('\n')}\`;\nnext()\n` } }, tick],
+  ['a template literal with a comma', { file: { content: `const password = \`${comma[0]}\n${comma[1]},${comma[2]}\`;\nnext()\n` } }, comma],
+  ['a single-quoted value with a quote in it', { file: { content: `DB_PASSWORD='${quote[0]}\n${quote[1]}'\\''s\n${quote[2]}'\nLANG=en\n` } }, quote],
+  ['a quoted value cut off before its closing quote', { file: { content: `DB_PASSWORD='${cut.join('\n')}\n` } }, cut],
   ['a single-quoted value in Bash output', { stdout: `db:\n  password: '${yaml.join('\n  ')}'\nnext: line\n`, stderr: '' }, yaml],
   ['a password field, quoted again in a log', { password: log.join('\n'), log: `got ${log.join('\n')} ok` }, log],
 ]) {
@@ -598,3 +609,11 @@ for (const [name, result, secrets] of [
     for (const s of secrets) assert.ok(!JSON.stringify(r).includes(s), JSON.stringify(r))
   })
 }
+
+test('only the quoted value of several lines is hidden, not the lines around it', async () => {
+  const text = `PWD=/srv/app\nMSG=don't\nMODE='fast'\nDB_PASSWORD='${['ar-one-4', 'ar-two-7'].join('\n')}'\nLANG=en\n`
+  const r = await hook(() => ({ stdout: text, stderr: '' })).call({ tool: 'Bash', command: 'env' })
+  assert.equal(r.deny, undefined, r.deny)
+  assert.equal(tagged(r.result.stdout), `PWD=${T}\nMSG=don't\nMODE='fast'\nDB_PASSWORD='${T}'\nLANG=en\n`)
+  assert.equal(restore(r.result.stdout), text)
+})

@@ -43,7 +43,7 @@ Before Claude reads a tool result, the mod also:
 
 - Hides object keys, not only values.
 - Reads each field with its name and scans the JSON structure, so long or multiline passwords and structured Kubernetes or Docker credentials are hidden even when their values alone look plain.
-- Hides a match that starts partway through a longer text only to the end of its line, unless redact also hides the lines after it in the plain text. So `PWD=…` at the top of `env` output does not hide the variables below it. A field's whole value, a Docker `Env` entry and a PEM key stay hidden however many lines they have.
+- Hides a match that starts partway through a longer text only to the end of its line, unless redact also hides the lines after it in the plain text. So `PWD=…` at the top of `env` output does not hide the variables below it. A field's whole value, a Docker `Env` entry, a PEM key and a value in quotes after `=` or `:` in such a match stay hidden however many lines they have.
 - Hides only the first line of such a match when a rule in your own pack finds it by its JSON field name but covers only part of the field's text. Write the rule to hide the field's whole value.
 - Withholds a result whose secret sits in a number, because a number cannot hold a placeholder.
 - Withholds a result if a match in its JSON cannot be mapped back to the original fields safely.

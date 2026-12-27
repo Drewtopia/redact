@@ -47,9 +47,30 @@ export function walk(value: unknown, fn: (s: string) => string, st: WalkState, d
   return out
 }
 
-// Hides `head` where `run` starts in `raw`, in `masked`, the same text with
-// some parts hidden already. By position: a head can be a plain word (`true`)
-// that must stay visible everywhere else.
+// Each value in quotes after `=` or `:` that crosses a line break and touches
+// raw[from, to), without its quotes. A rule that stops at the line break misses
+// the rest of one. One with no closing quote (cut-off output) ends at `to`.
+function quotedLines(raw: string, from: number, to: number): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = []
+  // `$'…'` is a shell string, `f'…'` or `rb'…'` a Python one.
+  const opener = /[=:]>?\s*(?:\$|[bfru]{1,2})?(["'`])/gi
+  opener.lastIndex = raw.lastIndexOf('\n', from - 1) + 1
+  for (let m = opener.exec(raw); m && opener.lastIndex <= to; m = opener.exec(raw)) {
+    const start = opener.lastIndex
+    // Not `\'`, nor one the value goes on after (`''`, `'\''`).
+    const closer = new RegExp(`(?<!\\\\)${m[1]}(?![\\w\\\\$"'\`])`, 'g')
+    closer.lastIndex = start
+    const end = closer.exec(raw)?.index ?? to
+    if (end > from && /[\r\n]/.test(raw.slice(start, end))) out.push({ start: Math.max(start, from), end })
+    opener.lastIndex = Math.max(start, end)
+  }
+  return out
+}
+
+// Hides `head` where `run` starts in `raw`, and any quoted value of several
+// lines in `run`, in `masked`, the same text with some parts hidden already.
+// By position: a head can be a plain word (`true`) that must stay visible
+// everywhere else.
 type Head = { run: string; head: string; label: string }
 function hideHeads(raw: string, masked: string, heads: Head[], tags: Set<string>): string {
   const here = heads.filter((h) => raw.includes(h.run))
@@ -69,20 +90,23 @@ function hideHeads(raw: string, masked: string, heads: Head[], tags: Set<string>
     cur = m.index + m[0].length
   }
   if (raw.slice(pos) !== masked.slice(cur)) throw new Error('redact: a hidden value cannot be placed')
+  const hide = (start: number, end: number, label: string) => {
+    if (parts.some((p) => p.start <= start && p.end >= end)) return
+    for (const p of parts.filter((p) => p.start < end && p.end > start)) {
+      start = Math.min(start, p.start)
+      end = Math.max(end, p.end)
+      parts.splice(parts.indexOf(p), 1)
+    }
+    parts.push({ start, end, label })
+  }
   for (const { run, head, label } of here) {
     for (let i = raw.indexOf(run); i >= 0; i = raw.indexOf(run, i + run.length)) {
-      let start = i
-      let end = i + head.length
+      for (const q of quotedLines(raw, i, i + run.length)) hide(q.start, q.end, label)
+      const end = i + head.length
       // The string's own scan found the value here and ended it at its closing
       // quote or comma, which the JSON view reads as part of it.
-      if (parts.some((p) => p.start === start && p.end <= end && /^["'`,;)}\]\s]*$/.test(raw.slice(p.end, end)))) continue
-      if (parts.some((p) => p.start <= start && p.end >= end)) continue
-      for (const p of parts.filter((p) => p.start < end && p.end > start)) {
-        start = Math.min(start, p.start)
-        end = Math.max(end, p.end)
-        parts.splice(parts.indexOf(p), 1)
-      }
-      parts.push({ start, end, label })
+      if (parts.some((p) => p.start === i && p.end <= end && /^["'`,;)}\]\s]*$/.test(raw.slice(p.end, end)))) continue
+      if (head) hide(i, end, label)
     }
   }
   let out = ''
@@ -160,12 +184,13 @@ export async function maskResult(scan: Scan, r: ToolOutput, mask: MaskOptions = 
     }
     const label = tag.slice(1, -10)
     // A line break here is the two characters `\n`, so a rule that stops at
-    // the end of a line ran on. Only the line it started on stays hidden: each
-    // string's own scan, where a line break is one, decides the lines after it.
+    // the end of a line ran on. Only the line it started on, and a quoted value
+    // of several lines, stay hidden: each string's own scan, where a line break
+    // is one, decides the rest.
     const head = /^[^\r\n]*/.exec(value)![0].trimEnd()
     if (/[\r\n]/.test(value) && !isWhole(value) && !isQuoted(value) && unique.some((s) => s.includes(value))) {
       // Nothing on that line, or only a YAML block's `|`, is no value.
-      if (head && !/^[|>][-+0-9]*$/.test(head)) heads.push({ run: value, head, label })
+      heads.push({ run: value, head: /^[|>][-+0-9]*$/.test(head) ? '' : head, label })
       continue
     }
     inContext.push([value, mint(label, value, tags)])
