@@ -443,7 +443,9 @@ fn rule_hits(
                         || loaded.allow.contains(&value.to_lowercase())
                         || rule.except.as_ref().is_some_and(|x| x.is_match(value))
                         || label::is_tag(value)
-                        || rule.check.is_some_and(|c| !c.passes(value))
+                        || rule
+                            .check
+                            .is_some_and(|c| !c.passes(value, &seg[..m.start()]))
                         || rule.entropy.is_some_and(|min| entropy(value) <= min)
                         || !rule.context.is_empty()
                             && !clue_near(text, offset + m.start(), &rule.context)
@@ -978,6 +980,12 @@ mod tests {
             "password = var.db_password",
             "PWD=/tmp/widgetkit",
             "OLDPWD=/tmp/widgetkit-prev",
+            "PWD=/tmp/widgetkit\r\nMODE=new",
+            "TOKENIZER_NAME=\"acme/widget-7b\"",
+            "password: '${{ secrets.DEMO_PASSWORD }}'",
+            "password: \"${{ secrets.DEMO_PASSWORD }}\"",
+            "docker run -e DB_PASSWORD=${{ secrets.DEMO_PASSWORD }}",
+            "{\"password\": getPassword()}",
             "TOKENIZER_MODE=sentencepiece",
             "MAX_OUTPUT_TOKENS=100000",
         ] {
@@ -1012,6 +1020,12 @@ mod tests {
             format!("TOKENIZER_API_KEY={V}"),
             format!("MAX_TOKENS_SECRET={V}"),
             format!("MAX_TOKENS={V}"),
+            format!("PWD=/app DB_PASS={V} node server.js"),
+            format!("PWD=/app curl -u dummy:{V} https://x.test"),
+            format!("export OLDPWD=/srv/app curl -u dummy:{V} https://x.test"),
+            format!("PWD=/srv/app,DB_PASS={V}"),
+            format!("TOKENIZER_MODE=fast PGPASS={V} run"),
+            format!("TOKENIZER_MODEL=https://bob:{V}@x.test/m"),
         ] {
             let out = azure(&line);
             assert!(!out.contains(V), "still shows: {out}");
@@ -1028,6 +1042,17 @@ mod tests {
             ("SMTP_PASS=self.sesame", "sesame"),
             ("password: \"getMeIn()\"", "getMeIn"),
             ("\"password\": \"config.sesame\"", "sesame"),
+            (
+                "conn: \"Server=db;Password=getMeIn();Encrypt=true\"",
+                "getMeIn",
+            ),
+            (
+                "conn: \"Server=db; Password = getMeIn(); Encrypt=true\"",
+                "getMeIn",
+            ),
+            ("log: 'the password: getMeIn()'", "getMeIn"),
+            ("db_password=getMeIn()", "getMeIn"),
+            ("docker run -e DB_PASSWORD=config.sesame", "sesame"),
         ] {
             assert!(!azure(line).contains(value), "still shows: {line}");
         }
@@ -1439,14 +1464,14 @@ mod tests {
             "ISO8601DateTimeFormatterImpl",
             "k8sClusterAutoscalerV2Beta1",
         ] {
-            assert!(!c.passes(name), "{name} read as random");
+            assert!(!c.passes(name, ""), "{name} read as random");
         }
         for key in [
             "u8jzPde0IgxLd6GncfBAepfJBd0Kh8oO",
             "OL8dKLzdocJ2isAjIhKtJ0RlgLKOmxgJ",
             "50Nzegy93wBT823M2ggyoSLd",
         ] {
-            assert!(c.passes(key), "{key} read as a name");
+            assert!(c.passes(key, ""), "{key} read as a name");
         }
     }
 

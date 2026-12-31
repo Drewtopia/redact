@@ -1997,7 +1997,8 @@ pub enum Check {
 }
 
 impl Check {
-    pub fn passes(self, value: &str) -> bool {
+    /// `before` is the text the value follows, which says whether it can be code.
+    pub fn passes(self, value: &str, before: &str) -> bool {
         match self {
             Check::Luhn => {
                 let digits: Vec<u32> = value.chars().filter_map(|c| c.to_digit(10)).collect();
@@ -2037,7 +2038,7 @@ impl Check {
                 }
                 rem == 1
             }
-            Check::NotCode => !is_code(value),
+            Check::NotCode => !(is_reference(value) || is_code(value) && code_can_follow(before)),
             Check::NotAName => {
                 // Split at case and digit boundaries: `HTTPServer` is `HTTP`, `Server`.
                 let b = value.as_bytes();
@@ -2075,6 +2076,44 @@ impl Check {
     }
 }
 
+/// Whether `v` names a value held elsewhere: `${{ secrets.NAME }}` in a GitHub
+/// Actions file, or `${NAME:?message}` in a shell. The end may be cut off.
+fn is_reference(v: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^(?:\$\{\{\s*[a-z]+(?:\.[A-Za-z_][\w-]*)+\s*(?:\}\})?|\$\{[A-Za-z_]\w*:?\?[^}]*\}?)$",
+        )
+        .unwrap()
+    })
+    .is_match(v.trim())
+}
+
+/// Whether a value after `before` can be code. Not inside quotes, as in
+/// `"Server=db;Password: …"`, and not after a `=` without a space on both sides,
+/// as in `docker run -e DB_PASSWORD=…`: there it is the value itself.
+fn code_can_follow(before: &str) -> bool {
+    let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+    if let Some(name) = line.trim_end().strip_suffix('=')
+        && !(line.ends_with([' ', '\t']) && name.ends_with([' ', '\t']))
+    {
+        return false;
+    }
+    let mut open = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' | '\'' | '`' if open.is_none() => open = Some(c),
+            _ if open == Some(c) => open = None,
+            _ => {}
+        }
+    }
+    open.is_none()
+}
+
 /// Whether `v`, what a rule took to be a secret's value, is source code instead.
 /// Strict on purpose: the whole value must read as one of these, and a called
 /// name holds no digit, so `Zq8v(Fake)42` is still a password. A value may stop
@@ -2086,12 +2125,9 @@ fn is_code(v: &str) -> bool {
         const TYPE: &str = r"(?:(?:Option|Optional|Vec|Box|Promise|Secret)[<\[]&?)*(?:string|str|String|SecretStr|SecretString|bytes|Bytes|Buffer|Uint8Array|u8|number|boolean|unknown|undefined|null|None)[>\]]*";
         Regex::new(&format!(
             r"(?x)^(?:
-              # ${{{{ secrets.NAME }}}} in a GitHub Actions file, and ${{NAME:?message}} in a shell
-                \$\{{\{{\s*[a-z]+(?:\.[A-Za-z_][\w-]*)+\s*(?:\}}\}})?
-              | \$\{{[A-Za-z_]\w*:?\?[^}}]*\}}?
               # getPassword(), await client.getToken(user), std::env::var(KEY)?
               # A lone lower-case word before the bracket can be a password: `letmein()`.
-              | [&*]?(?:(?:await|new)\s+[A-Za-z_]+|[A-Za-z]+(?:[A-Z]|_)[A-Za-z_]*|[A-Za-z_]+(?:\.|::|->|\?\.)[A-Za-z_]+)
+                [&*]?(?:(?:await|new)\s+[A-Za-z_]+|[A-Za-z]+(?:[A-Z]|_)[A-Za-z_]*|[A-Za-z_]+(?:\.|::|->|\?\.)[A-Za-z_]+)
                 (?:(?:\.|::|->|\?\.)[A-Za-z_]+)*!?
                 \((?:[A-Za-z_][A-Za-z_.]*)?(?:$|\)(?:\?|\.[A-Za-z_]+\(\))*[;)]*$)
               # process.env.NAME, this.password, os.environ[
