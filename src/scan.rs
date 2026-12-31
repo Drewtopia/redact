@@ -443,7 +443,9 @@ fn rule_hits(
                         || loaded.allow.contains(&value.to_lowercase())
                         || rule.except.as_ref().is_some_and(|x| x.is_match(value))
                         || label::is_tag(value)
-                        || rule.check.is_some_and(|c| !c.passes(value))
+                        || rule
+                            .check
+                            .is_some_and(|c| !c.passes(value, &seg[..m.start()]))
                         || rule.entropy.is_some_and(|min| entropy(value) <= min)
                         || !rule.context.is_empty()
                             && !clue_near(text, offset + m.start(), &rule.context)
@@ -948,6 +950,119 @@ mod tests {
     }
 
     #[test]
+    fn code_that_names_a_secret_stays_visible() {
+        for line in [
+            "const password = getPassword();",
+            "const token = await getToken();",
+            "const token = await client.auth.getToken(user);",
+            "let api_key = std::env::var(KEY)?;",
+            "def login(username: str, password: str) -> Token:",
+            "def login(password: str = None):",
+            "interface A { password: string; }",
+            "  password: string",
+            "  password?: string | null;",
+            "  password: String,",
+            "  pub token: Option<String>,",
+            "  pub token: Option<Vec<u8>>,",
+            "  pub password: Secret<String>,",
+            "  password: Optional[str] = None",
+            "  getToken: Promise<string>;",
+            "  api_key: &str,",
+            "  PASSWORD: ${{ secrets.DEMO_PASSWORD }}",
+            "  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+            "export API_KEY=\"${API_KEY:?missing}\"",
+            "const apiKey = process.env.API_KEY;",
+            "api_key = settings.API_KEY",
+            "password = os.environ[\"DB_PASSWORD\"]",
+            "password = os.environ.get(\"DB_PASSWORD\")",
+            "password: this.password,",
+            "token = request.headers.get(name)",
+            "password = var.db_password",
+            "PWD=/tmp/widgetkit",
+            "OLDPWD=/tmp/widgetkit-prev",
+            "PWD=/tmp/widgetkit\r\nMODE=new",
+            "TOKENIZER_NAME=\"acme/widget-7b\"",
+            "password: '${{ secrets.DEMO_PASSWORD }}'",
+            "password: \"${{ secrets.DEMO_PASSWORD }}\"",
+            "docker run -e DB_PASSWORD=${{ secrets.DEMO_PASSWORD }}",
+            "{\"password\": getPassword()}",
+            "TOKENIZER_MODE=sentencepiece",
+            "MAX_OUTPUT_TOKENS=100000",
+        ] {
+            keeps(line);
+        }
+    }
+
+    #[test]
+    fn a_secret_that_looks_a_little_like_code_is_hidden() {
+        const V: &str = "Zq8vFakeSecret42";
+        for line in [
+            format!("password=Zq8v(Fake){V}"),
+            format!("PASSWORD=${{DB_PASS:-{V}}}"),
+            format!("token: getToken {V}"),
+            format!("password: string {V}"),
+            format!("password: string) {V}"),
+            format!("api_key = getKey({V}"),
+            format!("password: ${{{{ {V} }}}}"),
+            format!("PASSWORD: ${{{{ '{V}' }}}}"),
+            format!("PWD={V}"),
+            format!("DB_PWD=/{V}"),
+            format!("pwd=/{V}"),
+            format!("UID=sa;PWD=/{V};"),
+            format!("Server=db;PWD=/{V}"),
+            format!("PWD=/{V};Encrypt=true"),
+            format!("Server=db; UID=sa; PWD=/{V}"),
+            format!("conn: \"Server=db; UID=sa; PWD=/{V}\""),
+            format!("{{PASSWORD:?{V}}}"),
+            format!("password: Secret<{V}>"),
+            format!("password: Option<Vec<{V}>>"),
+            format!("password: Box[{V}]"),
+            format!("TOKENIZER_API_KEY={V}"),
+            format!("MAX_TOKENS_SECRET={V}"),
+            format!("MAX_TOKENS={V}"),
+            format!("PWD=/app DB_PASS={V} node server.js"),
+            format!("PWD=/app curl -u dummy:{V} https://x.test"),
+            format!("export OLDPWD=/srv/app curl -u dummy:{V} https://x.test"),
+            format!("PWD=/srv/app,DB_PASS={V}"),
+            format!("TOKENIZER_MODE=fast PGPASS={V} run"),
+            format!("TOKENIZER_MODEL=https://bob:{V}@x.test/m"),
+        ] {
+            let out = azure(&line);
+            assert!(!out.contains(V), "still shows: {out}");
+        }
+        for (line, value) in [
+            ("password = correct.horse.battery", "horse"),
+            ("password: hunter2hunter", "hunter"),
+            ("password: stringent7", "stringent"),
+            ("password: letmein(1)", "letmein"),
+            ("password: letmein()", "letmein"),
+            ("password: opensesame(please)", "opensesame"),
+            ("DB_PASSWORD=getMeIn()", "getMeIn"),
+            ("DB_PASSWORD=config.sesame", "sesame"),
+            ("SMTP_PASS=self.sesame", "sesame"),
+            ("password: \"getMeIn()\"", "getMeIn"),
+            ("\"password\": \"config.sesame\"", "sesame"),
+            (
+                "conn: \"Server=db;Password=getMeIn();Encrypt=true\"",
+                "getMeIn",
+            ),
+            (
+                "conn: \"Server=db; Password = getMeIn(); Encrypt=true\"",
+                "getMeIn",
+            ),
+            ("log: 'the password: getMeIn()'", "getMeIn"),
+            ("db_password=getMeIn()", "getMeIn"),
+            ("docker run -e DB_PASSWORD=config.sesame", "sesame"),
+        ] {
+            assert!(!azure(line).contains(value), "still shows: {line}");
+        }
+        // Too far along a line to tell whether a quote is open.
+        let far = format!("\"{}é password: getMeIn()", "x ".repeat(3000));
+        assert!(!azure(&far).contains("getMeIn"));
+        keeps(&format!("{}\npassword: getMeIn()", "x ".repeat(3000)));
+    }
+
+    #[test]
     fn a_github_user_record() {
         let text = r#"{"login": "quillfeatherq", "id": 1, "html_url": "https://github.com/quillfeatherq", "repos_url": "https://api.github.com/users/quillfeatherq/repos", "name": "Jordan Quillfeather", "company": "Fabrikamq", "location": "Leeds", "email": "jq@fabrikamq.example", "public_repos": 12}"#;
         let out = azure(text);
@@ -1353,14 +1468,14 @@ mod tests {
             "ISO8601DateTimeFormatterImpl",
             "k8sClusterAutoscalerV2Beta1",
         ] {
-            assert!(!c.passes(name), "{name} read as random");
+            assert!(!c.passes(name, ""), "{name} read as random");
         }
         for key in [
             "u8jzPde0IgxLd6GncfBAepfJBd0Kh8oO",
             "OL8dKLzdocJ2isAjIhKtJ0RlgLKOmxgJ",
             "50Nzegy93wBT823M2ggyoSLd",
         ] {
-            assert!(c.passes(key), "{key} read as a name");
+            assert!(c.passes(key, ""), "{key} read as a name");
         }
     }
 

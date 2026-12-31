@@ -5,6 +5,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Packs compiled into the binary, so `redact` works with no config at all.
 const BUILTIN: &[(&str, &str)] = &[
@@ -1388,9 +1389,10 @@ fn compile(text: &str, source: &str) -> Result<Pack, String> {
             Some("luhn") => Some(Check::Luhn),
             Some("iban") => Some(Check::Iban),
             Some("not-a-name") => Some(Check::NotAName),
+            Some("not-code") => Some(Check::NotCode),
             Some(other) => {
                 return Err(format!(
-                    "{source}: rule {} check \"{other}\": use \"luhn\", \"iban\" or \"not-a-name\"",
+                    "{source}: rule {} check \"{other}\": use \"luhn\", \"iban\", \"not-a-name\" or \"not-code\"",
                     r.id
                 ));
             }
@@ -1990,10 +1992,13 @@ pub enum Check {
     /// Random tokens: not a camelCase name, whose words of 3+ letters
     /// (`Ephemeral`, `cache`) cover 70% or more of it.
     NotAName,
+    /// Not an expression that fetches or describes a value: a call, a type, `${{ … }}`.
+    NotCode,
 }
 
 impl Check {
-    pub fn passes(self, value: &str) -> bool {
+    /// `before` is the text the value follows, which says whether it can be code.
+    pub fn passes(self, value: &str, before: &str) -> bool {
         match self {
             Check::Luhn => {
                 let digits: Vec<u32> = value.chars().filter_map(|c| c.to_digit(10)).collect();
@@ -2033,6 +2038,7 @@ impl Check {
                 }
                 rem == 1
             }
+            Check::NotCode => !(is_reference(value) || is_code(value) && code_can_follow(before)),
             Check::NotAName => {
                 // Split at case and digit boundaries: `HTTPServer` is `HTTP`, `Server`.
                 let b = value.as_bytes();
@@ -2068,4 +2074,80 @@ impl Check {
             }
         }
     }
+}
+
+/// Whether `v` names a value held elsewhere: `${{ secrets.NAME }}` in a GitHub
+/// Actions file, or `${NAME:?message}` in a shell. The end may be cut off.
+fn is_reference(v: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^(?:\$\{\{\s*[a-z]+(?:\.[A-Za-z_][\w-]*)+\s*(?:\}\})?|\$\{[A-Za-z_]\w*:?\?[^}]*\}?)$",
+        )
+        .unwrap()
+    })
+    .is_match(v.trim())
+}
+
+/// Whether a value after `before` can be code. Not inside quotes, as in
+/// `"Server=db;Password: …"`, and not after a `=` without a space on both sides,
+/// as in `docker run -e DB_PASSWORD=…`: there it is the value itself.
+/// Nor further along a line than `REACH`: reading a long line again for each
+/// value on it is slow, and what is not read must count as quoted.
+fn code_can_follow(before: &str) -> bool {
+    const REACH: usize = 4096;
+    let near = &before.as_bytes()[before.len().saturating_sub(REACH)..];
+    let line = match near.iter().rposition(|&b| b == b'\n') {
+        Some(i) => &near[i + 1..],
+        None if near.len() < before.len() => return false,
+        None => near,
+    };
+    if let Some(name) = line.trim_ascii_end().strip_suffix(b"=")
+        && ![line, name]
+            .iter()
+            .all(|s| matches!(s.last(), Some(b' ' | b'\t')))
+    {
+        return false;
+    }
+    let mut open = None;
+    let mut bytes = line.iter();
+    while let Some(&b) = bytes.next() {
+        match b {
+            b'\\' => {
+                bytes.next();
+            }
+            b'"' | b'\'' | b'`' if open.is_none() => open = Some(b),
+            _ if open == Some(b) => open = None,
+            _ => {}
+        }
+    }
+    open.is_none()
+}
+
+/// Whether `v`, what a rule took to be a secret's value, is source code instead.
+/// Strict on purpose: the whole value must read as one of these, and a called
+/// name holds no digit, so `Zq8v(Fake)42` is still a password. A value may stop
+/// short (`os.environ.get(`), since a rule ends it at a quote, comma or brace.
+fn is_code(v: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        // Only known names count inside a generic: `Secret<hunter2>` can be a password.
+        const TYPE: &str = r"(?:(?:Option|Optional|Vec|Box|Promise|Secret)[<\[]&?)*(?:string|str|String|SecretStr|SecretString|bytes|Bytes|Buffer|Uint8Array|u8|number|boolean|unknown|undefined|null|None)[>\]]*";
+        Regex::new(&format!(
+            r"(?x)^(?:
+              # getPassword(), await client.getToken(user), std::env::var(KEY)?
+              # A lone lower-case word before the bracket can be a password: `letmein()`.
+                [&*]?(?:(?:await|new)\s+[A-Za-z_]+|[A-Za-z]+(?:[A-Z]|_)[A-Za-z_]*|[A-Za-z_]+(?:\.|::|->|\?\.)[A-Za-z_]+)
+                (?:(?:\.|::|->|\?\.)[A-Za-z_]+)*!?
+                \((?:[A-Za-z_][A-Za-z_.]*)?(?:$|\)(?:\?|\.[A-Za-z_]+\(\))*[;)]*$)
+              # process.env.NAME, this.password, os.environ[
+              | (?:process\.env|import\.meta\.env|os\.environ|env|config|settings|self|this|secrets|var|local|props|args|options|opts|request|req|ctx)
+                (?:(?:\.|\?\.|->)[A-Za-z_]+)*(?:\.[A-Za-z_]+|\[)[;,)]*
+              # string, str | None, &str, String = None), str) -> Token:
+              | &?{TYPE}(?:\s*[|=]\s*{TYPE})*(?:\)(?:\s*->\s*[A-Za-z_\[\].]+)?:?)?[;,]*
+            )$"
+        ))
+        .unwrap()
+    })
+    .is_match(v.trim())
 }
