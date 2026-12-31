@@ -1056,6 +1056,10 @@ mod tests {
         ] {
             assert!(!azure(line).contains(value), "still shows: {line}");
         }
+        // Too far along a line to tell whether a quote is open.
+        let far = format!("\"{}é password: getMeIn()", "x ".repeat(3000));
+        assert!(!azure(&far).contains("getMeIn"));
+        keeps(&format!("{}\npassword: getMeIn()", "x ".repeat(3000)));
     }
 
     #[test]

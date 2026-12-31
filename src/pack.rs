@@ -2092,22 +2092,32 @@ fn is_reference(v: &str) -> bool {
 /// Whether a value after `before` can be code. Not inside quotes, as in
 /// `"Server=db;Password: …"`, and not after a `=` without a space on both sides,
 /// as in `docker run -e DB_PASSWORD=…`: there it is the value itself.
+/// Nor further along a line than `REACH`: reading a long line again for each
+/// value on it is slow, and what is not read must count as quoted.
 fn code_can_follow(before: &str) -> bool {
-    let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
-    if let Some(name) = line.trim_end().strip_suffix('=')
-        && !(line.ends_with([' ', '\t']) && name.ends_with([' ', '\t']))
+    const REACH: usize = 4096;
+    let near = &before.as_bytes()[before.len().saturating_sub(REACH)..];
+    let line = match near.iter().rposition(|&b| b == b'\n') {
+        Some(i) => &near[i + 1..],
+        None if near.len() < before.len() => return false,
+        None => near,
+    };
+    if let Some(name) = line.trim_ascii_end().strip_suffix(b"=")
+        && ![line, name]
+            .iter()
+            .all(|s| matches!(s.last(), Some(b' ' | b'\t')))
     {
         return false;
     }
     let mut open = None;
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
+    let mut bytes = line.iter();
+    while let Some(&b) = bytes.next() {
+        match b {
+            b'\\' => {
+                bytes.next();
             }
-            '"' | '\'' | '`' if open.is_none() => open = Some(c),
-            _ if open == Some(c) => open = None,
+            b'"' | b'\'' | b'`' if open.is_none() => open = Some(b),
+            _ if open == Some(b) => open = None,
             _ => {}
         }
     }
